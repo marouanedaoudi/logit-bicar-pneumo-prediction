@@ -19,7 +19,7 @@ import matplotlib
 # Le moteur Agg produit les PNG sans ouvrir de fenêtres.
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.ticker import PercentFormatter
+from matplotlib.ticker import FuncFormatter, LogLocator, NullFormatter, PercentFormatter
 import numpy as np
 import pandas as pd
 import statsmodels.api as sm
@@ -28,6 +28,7 @@ from sklearn import __version__ as sklearn_version
 from sklearn.base import clone
 from sklearn.cross_decomposition import PLSRegression
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.inspection import permutation_importance
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
     RocCurveDisplay,
@@ -73,6 +74,15 @@ plt.rcParams.update({
 
 dossier_figures = Path(__file__).with_name("figures")
 figures_a_enregistrer = []
+
+
+def formater_axe_log(ax):
+    """Affiche l'axe x logarithmique en nombres simples (0.5, 1, 2) sans puissances de 10."""
+    ax.set_xscale("log")
+    # Graduations lisibles à 1, 2 et 5 de chaque décade, sans étiquettes secondaires.
+    ax.xaxis.set_major_locator(LogLocator(base=10, subs=(1, 2, 5)))
+    ax.xaxis.set_major_formatter(FuncFormatter(lambda valeur, _: f"{valeur:g}"))
+    ax.xaxis.set_minor_formatter(NullFormatter())
 
 
 def creer_figure(nom_fichier, *dimensions, **options):
@@ -507,8 +517,8 @@ def afficher_forest_plot(
     LOGISTIQUE_sortie_axes_forest.set(
         title=titre,
         xlabel="Odds ratio ajusté (IC à 95 %)",
-        xscale="log",
     )
+    formater_axe_log(LOGISTIQUE_sortie_axes_forest)
     LOGISTIQUE_sortie_axes_forest.invert_yaxis()
     LOGISTIQUE_sortie_axes_forest.grid(axis="y", color="#e3eaf0", linewidth=0.7)
     LOGISTIQUE_sortie_axes_forest.set_axisbelow(True)
@@ -773,7 +783,8 @@ def afficher_validation_penalisation(LOGISTIQUE_sortie_modeles_penalises):
         lambda_retenu = lambdas[recherche.best_index_]
         ax.axvline(lambda_retenu, linestyle="--", color="0.4",
                    label=f"λ retenu = {lambda_retenu:g}")
-        ax.set(title=nom, xlabel="λ = 1/C", xscale="log")
+        ax.set(title=nom, xlabel="λ = 1/C")
+        formater_axe_log(ax)
         ax.legend(fontsize=9)
     axes[0].set_ylabel("Log loss en validation croisée")
     axes[0].figure.suptitle("Choix de la pénalisation sur les 5 plis internes")
@@ -856,7 +867,8 @@ def afficher_or_selection(titre, tables, *, nom_fichier):
     positions = pd.Series(np.arange(len(termes)), index=termes)
     for ax, (nom, table), couleur in zip(axes, tables.items(), ("#185c98", "#7c3aed", "#08796b")):
         ax.axvline(1, linestyle="--", color="0.55")
-        ax.set(title=f"{nom} · {len(table)} termes", xlabel="Odds ratio ajusté", xscale="log")
+        ax.set(title=f"{nom} · {len(table)} termes", xlabel="Odds ratio ajusté")
+        formater_axe_log(ax)
         ax.grid(axis="y", alpha=0.18)
         # Un modèle reçoit un point uniquement sur les lignes de son tableau.
         lignes = positions.loc[table.index]
@@ -1063,12 +1075,60 @@ def foret_aleatoire(FORET_entree_X, FORET_entree_y):
     # Les probabilités seront obtenues en combinant les prédictions des arbres.
     return FORET_sortie_modele.fit(FORET_entree_X, FORET_entree_y)
 
+
+def afficher_importance_foret(FORET_entree_X, FORET_entree_y, *, nb_termes=15, repetitions=10):
+    """Importance par permutation de la forêt, mesurée sur des patients hors entraînement."""
+    print("[Forêt aléatoire] Importance des variables par permutation hors plis.", flush=True)
+    # Sur ses propres patients, la forêt prédit presque parfaitement : l'importance y serait
+    # gonflée. On mesure donc la perte d'AUC sur le pli test, avec une forêt ajustée sans lui.
+    plis = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+    pertes = []
+    for entrainement, test in plis.split(FORET_entree_X, FORET_entree_y):
+        foret = RandomForestClassifier(random_state=42).fit(
+            FORET_entree_X.iloc[entrainement], FORET_entree_y.iloc[entrainement],
+        )
+        resultat = permutation_importance(
+            foret, FORET_entree_X.iloc[test], FORET_entree_y.iloc[test],
+            scoring="roc_auc", n_repeats=repetitions, random_state=42,
+        )
+        # Une colonne par répétition : garder toutes les mesures pour la dispersion.
+        pertes.append(pd.DataFrame(resultat.importances, index=FORET_entree_X.columns))
+    pertes = pd.concat(pertes, axis=1)
+    resume = pd.DataFrame({"moyenne": pertes.mean(axis=1), "ecart_type": pertes.std(axis=1)})
+    resume = resume.sort_values("moyenne", ascending=False)
+    affiches = resume.head(nb_termes)
+
+    figure, ax = creer_figure("foret_importance_permutation", figsize=(10, 0.36 * len(affiches) + 2.4))
+    positions = np.arange(len(affiches))
+    ax.axvline(0, color="0.55", linewidth=1)
+    ax.errorbar(
+        affiches["moyenne"], positions, xerr=affiches["ecart_type"],
+        fmt="o", markersize=6, capsize=2, color="#a32452", ecolor="#a32452", elinewidth=1.6, alpha=0.85,
+    )
+    ax.set_yticks(positions, affiches.index)
+    ax.set_ylim(len(affiches) - 0.5, -0.5)
+    ax.grid(axis="x", color="#e3eaf0", linewidth=0.7)
+    ax.set_axisbelow(True)
+    ax.set(
+        title=f"Forêt aléatoire — {len(affiches)} variables les plus utiles sur {len(resume)}",
+        xlabel="Perte d'AUC quand la variable est mélangée",
+    )
+    figure.supxlabel(
+        f"Validation croisée à 5 plis, {repetitions} permutations par pli · barres : ± 1 écart-type\n"
+        "Perte proche de 0 ou négative : la forêt n'utilise pas réellement la variable",
+        fontsize=9,
+    )
+    return resume
+
 # ----- Exécution : ajuster l'ADPLS, tracer son plan, puis ajuster la forêt -----
 ADPLS_sortie_modele = analyse_discriminante_pls(LOGISTIQUE_entree_X, LOGISTIQUE_entree_y)
 ADPLS_sortie_correlations = afficher_plans_adpls(
     LOGISTIQUE_entree_X, LOGISTIQUE_entree_y, ADPLS_sortie_modele,
 )
 FORET_sortie_modele = foret_aleatoire(LOGISTIQUE_entree_X, LOGISTIQUE_entree_y)
+FORET_sortie_importances = afficher_importance_foret(LOGISTIQUE_entree_X, LOGISTIQUE_entree_y)
+print("\nForêt aléatoire — perte d'AUC hors plis par permutation (10 premières)")
+print(FORET_sortie_importances.head(10).to_string(float_format=lambda valeur: f"{valeur:.4f}"))
 
 # %% 6. Validation croisée et comparaison
 # ###########################################################################
@@ -1178,45 +1238,61 @@ def calculer_metriques(entree_y, entree_probabilites, *, seuil=0.5):
     )
 
 
-def fusionner_directions_identiques(sortie_metriques, nb_variables):
-    """Regroupe forward et backward en une ligne quand toutes leurs métriques sont égales."""
-    nb_variables = nb_variables.astype(str)
-    for modele in ("Classique", "Ridge"):
-        forward, backward = f"{modele} forward", f"{modele} backward"
-        if {forward, backward} <= set(sortie_metriques.index) and sortie_metriques.loc[forward].equals(
-            sortie_metriques.loc[backward]
-        ):
-            fusion = f"{modele} (forward/backward)"
-            # Afficher les deux effectifs s'ils diffèrent malgré des métriques égales.
-            if nb_variables[forward] != nb_variables[backward]:
-                nb_variables[forward] = f"{nb_variables[forward]}/{nb_variables[backward]}"
-            nb_variables = nb_variables.drop(index=backward).rename(index={forward: fusion})
-            # La ligne fusionnée garde la position de la ligne forward.
-            sortie_metriques = sortie_metriques.drop(index=backward).rename(index={forward: fusion})
-    return sortie_metriques, nb_variables
+def calculer_intervalles_metriques(entree_y, entree_probabilites, *, seuil, repetitions=1000):
+    """IC à 95 % par bootstrap des patients, prédictions hors plis gardées fixes."""
+    fonctions = {
+        "Accuracy": lambda y, p: accuracy_score(y, p >= seuil),
+        "Précision": lambda y, p: precision_score(y, p >= seuil, zero_division=0),
+        "Recall": lambda y, p: recall_score(y, p >= seuil),
+        "F1": lambda y, p: f1_score(y, p >= seuil, zero_division=0),
+        "AUC ROC": roc_auc_score,
+    }
+    y = entree_y.to_numpy()
+    generateur = np.random.default_rng(42)
+    # Mêmes tirages de patients pour tous les modèles.
+    tirages = [generateur.integers(len(y), size=len(y)) for _ in range(repetitions)]
+    # Un tirage sans pneumonie ou sans non-cas ne permet pas de calculer l'AUC.
+    tirages = [indices for indices in tirages if 0 < y[indices].sum() < len(indices)]
+    bornes = {}
+    for nom in entree_probabilites:
+        probabilites = entree_probabilites[nom].to_numpy()
+        valeurs = pd.DataFrame([
+            {metrique: fonction(y[indices], probabilites[indices]) for metrique, fonction in fonctions.items()}
+            for indices in tirages
+        ])
+        bornes[nom] = valeurs.quantile([0.025, 0.975])
+    return bornes
 
 
-def afficher_tableau_metriques(sortie_metriques, nb_variables, *, seuil):
-    """Affiche les scores hors plis dans une figure lisible."""
-    sortie_metriques, nb_variables = fusionner_directions_identiques(sortie_metriques, nb_variables)
+def afficher_tableau_metriques(sortie_metriques, sortie_intervalles, nb_variables, *, seuil):
+    """Affiche les scores hors plis et leurs IC dans une figure lisible."""
+    # Seules les versions forward de la sélection AIC sont présentées.
+    modeles = [nom for nom in sortie_metriques.index if not nom.endswith(" backward")]
     colonnes = ["Accuracy", "Précision", "Recall", "F1", "AUC ROC"]
-    scores = sortie_metriques[colonnes]
+    scores = sortie_metriques.loc[modeles, colonnes]
     # Comparer les valeurs exactes avant l'arrondi. Les ex æquo restent verts.
     meilleurs = scores.eq(scores.max())
-    # Arrondir seulement le texte affiché, en conservant les valeurs calculées.
-    valeurs = scores.rename(columns={"Recall": "Rappel"}).map(lambda valeur: f"{valeur:.3f}")
+    # Valeur sur la première ligne, IC à 95 % en dessous.
+    valeurs = pd.DataFrame({
+        colonne: [
+            f"{scores.at[nom, colonne]:.3f}\n"
+            f"[{sortie_intervalles[nom].at[0.025, colonne]:.2f} – {sortie_intervalles[nom].at[0.975, colonne]:.2f}]"
+            for nom in modeles
+        ]
+        for colonne in colonnes
+    }, index=modeles).rename(columns={"Recall": "Rappel"})
     # Le nombre de variables gardées suit directement le nom du modèle.
-    valeurs.insert(0, "Variables gardées", nb_variables.reindex(valeurs.index))
-    figure, ax = creer_figure("tableau_metriques_validation_croisee", figsize=(10.5, 5))
+    valeurs.insert(0, "Variables\ngardées", nb_variables.reindex(modeles).astype(str))
+    figure, ax = creer_figure("tableau_metriques_validation_croisee", figsize=(11, 0.75 * len(modeles) + 2))
     ax.set_axis_off()
     ax.set_title("Pneumonie · performances en validation croisée", pad=12, loc="left")
     # Une ligne par modèle, une colonne par métrique.
     tableau = ax.table(
         cellText=valeurs.reset_index().to_numpy(),
         colLabels=["Modèle", *valeurs.columns],
-        colWidths=[0.26, 0.13, *([0.122] * len(colonnes))],
+        colWidths=[0.22, 0.12, *([0.132] * len(colonnes))],
         cellLoc="center",
-        bbox=[0, 0.11, 1, 0.86],
+        bbox=[0, 0.13, 1, 0.84],
     )
     tableau.auto_set_font_size(False)
     tableau.set_fontsize(10)
@@ -1236,8 +1312,72 @@ def afficher_tableau_metriques(sortie_metriques, nb_variables, *, seuil):
     seuil_affiche = f"{seuil:.2f}".replace(".", ",")
     figure.supxlabel(
         f"Prédictions hors plis · seuil de classification : {seuil_affiche}\n"
+        "[IC à 95 %] : bootstrap des patients (1 000 tirages), prédictions hors plis fixées · "
         "Vert : meilleure valeur de la colonne",
-        fontsize=10,
+        fontsize=9,
+    )
+
+
+def afficher_graphe_metriques(sortie_metriques, sortie_intervalles, entree_y, *, seuil):
+    """Version graphique du tableau : un point et son IC à 95 % par modèle et par métrique."""
+    # Mêmes modèles et même ordre que le tableau, couleurs reprises des courbes ROC.
+    couleurs = {
+        "Classique": "#5b6770",
+        "Classique forward": "#185c98",
+        "Ridge forward": "#b45309",
+        "LASSO": "#08796b",
+        "ADPLS": "#7c3aed",
+        "Forêt aléatoire": "#a32452",
+    }
+    modeles = [nom for nom in sortie_metriques.index if not nom.endswith(" backward")]
+    metriques = {"Accuracy": "Accuracy", "Précision": "Précision", "Recall": "Rappel",
+                 "F1": "F1", "AUC ROC": "AUC ROC"}
+    prevalence = entree_y.mean()
+    # Référence d'un modèle sans information pour lire chaque métrique.
+    references = {
+        "Accuracy": (1 - prevalence, "1 − prévalence"),
+        "Précision": (prevalence, "Prévalence"),
+        "AUC ROC": (0.5, "Hasard"),
+    }
+    figure, axes = creer_figure(
+        "graphe_metriques_validation_croisee", 1, len(metriques),
+        figsize=(15, 0.55 * len(modeles) + 2.6), sharey=True,
+    )
+    figure.suptitle("Pneumonie · performances en validation croisée (IC à 95 %)")
+    positions = np.arange(len(modeles))
+    for ax, (metrique, titre) in zip(axes, metriques.items()):
+        valeurs = sortie_metriques.loc[modeles, metrique]
+        meilleur = valeurs.max()
+        if metrique in references:
+            niveau, libelle = references[metrique]
+            ax.axvline(niveau, linestyle=":", color="0.55", linewidth=1.2)
+            ax.annotate(libelle, (niveau, 1), xycoords=("data", "axes fraction"),
+                        xytext=(3, 2), textcoords="offset points", fontsize=7.5, color="0.4")
+        for position, nom in zip(positions, modeles):
+            bas = sortie_intervalles[nom].at[0.025, metrique]
+            haut = sortie_intervalles[nom].at[0.975, metrique]
+            couleur = couleurs.get(nom, "#1f3342")
+            ax.hlines(position, bas, haut, color=couleur, linewidth=2, alpha=0.75)
+            ax.scatter(valeurs[nom], position, s=46, color=couleur, zorder=3,
+                       edgecolor="white", linewidth=1.2)
+            # Valeur au-dessus du point, en gras pour la meilleure de la colonne.
+            ax.annotate(f"{valeurs[nom]:.2f}", (valeurs[nom], position), xytext=(0, 6),
+                        textcoords="offset points", ha="center", fontsize=8,
+                        weight="bold" if valeurs[nom] == meilleur else "normal")
+        ax.set(title=titre, xlim=(0, 1))
+        # Trois étiquettes suffisent ; les quarts restent visibles par la grille.
+        ax.set_xticks([0, 0.5, 1], ["0", "0.5", "1"])
+        ax.set_xticks([0.25, 0.75], minor=True)
+        ax.grid(axis="x", which="both", color="#e3eaf0", linewidth=0.7)
+        ax.set_axisbelow(True)
+    axes[0].set_yticks(positions, modeles)
+    axes[0].set_ylim(len(modeles) - 0.4, -0.7)
+    seuil_affiche = f"{seuil:.2f}".replace(".", ",")
+    figure.supxlabel(
+        f"Prédictions hors plis · seuil de classification : {seuil_affiche} · "
+        "IC à 95 % : bootstrap des patients (1 000 tirages) · valeur en gras : meilleure de la colonne\n"
+        "Pointillés : modèle sans information (1 − prévalence = tout prédire « sans pneumonie »)",
+        fontsize=9,
     )
 
 
@@ -1268,17 +1408,18 @@ for direction in ("forward", "backward"):
     _, sortie_axes_roc = creer_figure(f"roc_comparatif_{direction}", figsize=(8, 7))
     # Seuls le classique et Ridge ont une version différente dans chaque figure.
     modeles_roc = (
-        (f"Classique {direction}", "#185c98", "-"),
-        (f"Ridge {direction}", "#b45309", "--"),
-        ("LASSO", "#08796b", "-."),
-        ("ADPLS", "#7c3aed", "-"),
-        ("Forêt aléatoire", "#a32452", "--"),
+        (f"Classique {direction}", "#185c98"),
+        (f"Ridge {direction}", "#b45309"),
+        ("LASSO", "#08796b"),
+        ("ADPLS", "#7c3aed"),
+        ("Forêt aléatoire", "#a32452"),
     )
-    for nom, couleur, style in modeles_roc:
+    for nom, couleur in modeles_roc:
         courbe_roc = RocCurveDisplay.from_predictions(
             LOGISTIQUE_entree_y, sortie_probabilites[nom], name=nom, ax=sortie_axes_roc,
         )
-        courbe_roc.line_.set(color=couleur, linestyle=style, linewidth=2)
+        # Traits pleins légèrement transparents pour lire les courbes qui se croisent.
+        courbe_roc.line_.set(color=couleur, linestyle="-", linewidth=2, alpha=0.75)
     sortie_axes_roc.legend(loc="lower right")
     # La diagonale sert de référence pour un classement aléatoire.
     sortie_axes_roc.plot([0, 1], [0, 1], ":", color="0.55")
@@ -1308,7 +1449,15 @@ nb_variables_gardees = pd.Series({
     "ADPLS": LOGISTIQUE_entree_X.shape[1],
     "Forêt aléatoire": LOGISTIQUE_entree_X.shape[1],
 })
-afficher_tableau_metriques(sortie_metriques, nb_variables_gardees, seuil=seuil_classification)
+sortie_intervalles_metriques = calculer_intervalles_metriques(
+    LOGISTIQUE_entree_y, sortie_probabilites, seuil=seuil_classification,
+)
+afficher_tableau_metriques(
+    sortie_metriques, sortie_intervalles_metriques, nb_variables_gardees, seuil=seuil_classification,
+)
+afficher_graphe_metriques(
+    sortie_metriques, sortie_intervalles_metriques, LOGISTIQUE_entree_y, seuil=seuil_classification,
+)
 print("\nMétriques hors plis — classe positive : pneumonie, seuil de classification : 0,50")
 print(sortie_metriques.T.to_string(float_format=lambda valeur: f"{valeur:.3f}"))
 print("\nMatrices de confusion — VN, FP, FN et VP")
