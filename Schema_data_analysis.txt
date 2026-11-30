@@ -13,7 +13,8 @@ MODE D'EMPLOI
 - Les noms AFDM_entree_*, LOGISTIQUE_entree_* ou ADPLS_entree_* indiquent
   des entrees. Le suffixe correspondant _sortie_* indique un resultat.
 - L'execution est directe, sans bloc if __name__. Importer le fichier
-  lance donc aussi l'analyse. Fermer les fenetres termine plt.show().
+  lance donc aussi l'analyse. Les figures sont enregistrees en PNG
+  dans figures/ et le script termine sans ouvrir de fenetres.
 
 
 VUE D'ENSEMBLE
@@ -43,9 +44,10 @@ VUE D'ENSEMBLE
            +--> [5] ADPLS et foret aleatoire <- X complet
            |        +--> cercle et biplot de l'ADPLS
            |
-           +--> [6] Memes 5 plis externes pour les 6 modeles evalues
-                    +--> une probabilite hors pli par patient et modele
-                    +--> ROC, tableau des scores, matrices de confusion
+           +--> [6] Memes 5 plis externes pour les 8 modeles evalues
+                    +--> selection AIC refaite dans chaque entrainement
+                    +--> reglage interne de C ou des composantes si besoin
+                    +--> deux ROC, figure-tableau et matrices de confusion
 
 - Le script lit le CSV deja assemble. Le script data_preparation.py
   realise l'assemblage des sources et l'export en amont.
@@ -53,6 +55,49 @@ VUE D'ENSEMBLE
   pour les figures, statsmodels pour les Logit et l'AIC, et scikit-learn
   pour les pipelines, la validation, les modeles et les metriques.
 
+
+FIGURES | STYLE ET EXPORT
+-------------------------
+- creer_figure(nom_fichier, dimensions, options) : cree le canevas,
+  applique la mise en page commune et enregistre son ordre de creation.
+  OUT : la figure et ses axes.
+- enregistrer_figures() : parcourt les canevas dans cet ordre, cree
+  figures/ si necessaire, ecrit les PNG a 180 dpi et ferme les figures.
+  OUT : fichiers 01_nom.png, 02_nom.png, etc., et noms dans le terminal.
+- Matplotlib utilise Agg, un moteur de rendu qui fonctionne sans fenetre.
+
+VALIDATION CROISEE | CARTE RAPIDE
+================================
+
+   A. AJUSTEMENTS FINAUX                  B. EVALUATION PREDICTIVE
+   ---------------------                  -------------------------
+   399 patients disponibles               399 patients -> 5 plis externes
+      |                                        (graine 42)
+      +-- AIC Forward / Backward               |
+      |     -> OR et graphiques                +-- 4 plis : entrainement
+      |                                        |      |
+      +-- recherche interne sur 5 plis        |      +-- AIC si modele reduit
+      |   (graine 43) pour Ridge F/B,         |      +-- 5 plis internes
+      |   LASSO et ADPLS                     |          si C ou axes a regler
+      |     -> C ou nombre d'axes            |      +-- reajuster le modele
+      |     -> modele final reajuste         |
+      |                                        +-- 1 pli : predictions
+      +-- bootstrap pour les OR                        sur patients tenus a part
+            penalises, a C fixe
+
+- A fournit les coefficients, les OR et les figures descriptives.
+  B fournit les performances hors plis. Les estimations finales de A
+  et les scores de sa grille ne sont pas les performances hors plis.
+- Les 5 plis externes sont communs aux 8 modeles. Ils sont stratifies,
+  melanges et crees une seule fois avec random_state = 42.
+- Chaque recherche interne utilise 5 plis stratifies, melanges,
+  avec random_state = 43. Son score est la log loss moyenne.
+- Les 4 methodes qui ont un reglage sont Ridge Forward, Ridge Backward,
+  LASSO et ADPLS. Il y a 4 recherches sur la cohorte complete pour les
+  modeles finaux, puis 4 recherches par pli externe pour l'evaluation.
+- L'AFDM, les OR classiques et les parcours AIC sur les cas complets
+  ne sont pas des calculs de validation croisee. Le bootstrap des OR
+  penalises est un autre type de reechantillonnage.
 
 [1] AFDM | DECRIRE LES PATIENTS A L'INCLUSION
 -------------------------------------------
@@ -203,7 +248,8 @@ VUE D'ENSEMBLE
   |-- FAIT : reprend la log loss moyenne sur les 5 plis internes
   |          et son ecart-type. Place lambda = 1/C sur une echelle
   |          logarithmique et marque la valeur retenue.
-  +-- OUT  : aucun retour. FIGURE : trois courbes de penalisation.
+  +-- OUT  : aucun retour. FIGURE : trois panneaux avec la log loss.
+             Ils utilisent les recherches finales sur les 399 patients.
 
 - _coefficients_dans_unites_origine(pipeline)
   |-- IN   : pipeline ajuste avec scaler et logistique.
@@ -282,48 +328,131 @@ VUE D'ENSEMBLE
 
 
 [6] VALIDATION CROISEE ET COMPARAISON
-------------------------------------
-- EXECUTION : genere une fois les 5 plis externes stratifies, melanges
-  avec la graine 42. Tout patient est evalue sur son pli laisse de cote.
+====================================
+
+6.1 QUI FAIT QUOI DANS LES PLIS
+------------------------------
+
+  MODELE              | AIC DANS LES 4 PLIS       | REGLAGE SUR 5 PLIS INTERNES
+  --------------------+--------------------------+---------------------------
+  Classique complet   | -                        | -
+  Classique forward   | Forward                  | -
+  Ridge forward       | Forward                  | C, penalite L2
+  Classique backward  | Backward                 | -
+  Ridge backward      | Backward                 | C, penalite L2
+  LASSO               | -                        | C, penalite L1
+  ADPLS               | -                        | Nombre de composantes PLS
+  Foret aleatoire     | -                        | -
+
+- '-' indique qu'il n'y a pas cette etape. Tous les modeles du tableau
+  passent par les 5 plis externes.
+- Ridge et LASSO testent 11 valeurs de C sur une grille logarithmique
+  de 0,001 a 100. Les graphiques de penalisation affichent lambda = 1/C.
+- ADPLS teste de 1 a 10 composantes sur ce jeu. Le pipeline reconstruit
+  la projection PLS avec X et y de l'entrainement, puis ajuste le Logit.
+- Le Logit classique complet et la foret n'ont pas de grille dans
+  le script. La graine de la foret est 42.
+- AIC : pour chaque pli externe, la selection utilise les quatre plis
+  d'entrainement reunis. Classique et Ridge partagent alors la meme
+  liste dans une direction donnee.
+- Particularite Ridge apres AIC : la liste choisie sur l'entrainement
+  externe est gardee fixe pendant la recherche interne de C. L'AIC
+  n'est donc pas relance a chaque sous-pli interne de Ridge. Le pli
+  test externe reste a part pendant la selection et le reglage.
+
+
+6.2 UN PLI EXTERNE VU DE PRES
+----------------------------
+
+  [ ENTREE X ET y, 399 CAS COMPLETS ]
+                  |
+       +----------+----------+
+       |                     |
+  4 plis entrainement    1 pli test
+       |                     |
+       +-- Si AIC :          |  Ne participe ni a la selection,
+       |   choisir les       |  ni a l'ajustement, ni au reglage.
+       |   blocs ici.        |
+       |                     |
+       +-- Si grille :       |
+       |   decouper cet      |
+       |   entrainement      |
+       |   en 5 sous-plis.   |
+       |                     |
+       +-- Reajuster avec    |
+           le choix obtenu.  |
+                  |          |
+                  +----------+
+                       |
+                       v
+             P(pneumonie = 1) sur le pli test
+
+- Refaire cette operation 5 fois. Chaque patient obtient une seule
+  probabilite hors pli par modele.
+- Pour la logistique classique, le scaler apprend les moyennes et
+  ecarts-types dans l'entrainement externe. Pour les recherches
+  penalisees, le scaler fait partie du pipeline ajuste dans chaque
+  entrainement interne, puis sur l'entrainement externe au reajustement.
+  L'ADPLS centre et reduit dans l'etape PLS de son pipeline.
+  La foret utilise les colonnes dans leurs unites d'entree.
+- Les probabilites hors plis sont rassemblees avant le calcul des
+  metriques. L'AUC affichee est calculee sur ces probabilites regroupees,
+  et non comme la moyenne des cinq AUC de pli.
+
+
+6.3 FONCTIONS DE CETTE SECTION
+-----------------------------
 
 - predire_hors_plis(X, y, modeles_ajustes, plis)
-  |-- IN   : X, y, modeles LASSO, ADPLS et foret, et les plis communs.
-  |-- FAIT : ajoute une logistique classique sans penalite, dans un
-  |          pipeline avec StandardScaler. cross_val_predict reajuste
-  |          chaque estimateur sur les plis d'entrainement, puis predit
-  |          P(y = 1) sur le pli test. La recherche de C pour LASSO et
-  |          du nombre de composantes ADPLS est refaite a l'interieur.
-  +-- OUT  : tableau indexe comme X, une probabilite par patient et
-             par modele pour Classique, LASSO, ADPLS et Foret.
+  |-- IN   : matrice commune, cible, LASSO, ADPLS, foret et plis externes.
+  |-- FAIT : ajoute le Logit classique complet avec StandardScaler.
+  |          cross_val_predict clone et reajuste chaque estimateur.
+  |          LASSO et ADPLS font leur recherche de grille sur
+  |          l'entrainement de chaque pli externe.
+  +-- OUT  : 4 colonnes de probabilites hors plis, alignees sur X.
 
-- predire_ridge_stepwise_hors_plis(X, y, plis)
+- predire_stepwise_hors_plis(X, y, plis)
   |-- IN   : meme X, meme y et memes plis externes.
-  |-- FAIT : dans chaque pli, standardise les donnees d'entrainement
-  |          pour ajuster le Logit complet. Relance Forward et Backward
-  |          AIC sur cet entrainement. Ajuste chaque Ridge sur sa liste
-  |          de colonnes avec choix de C en validation interne.
-  |          Predit ensuite sur le pli test. Si aucun terme n'est
-  |          retenu, utilise la proportion de cas de l'entrainement.
-  +-- OUT  : deux colonnes de probabilites, Ridge forward et backward.
-             Les selections faites sur les 399 patients pour les OR
-             ne servent pas a selectionner les termes du pli test.
+  |-- FAIT : ajuste le Logit complet sur l'entrainement standardise.
+  |          Relance Forward et Backward AIC dans cet entrainement.
+  |          Dans chaque direction, ajuste le Logit classique reduit
+  |          et Ridge regle sur 5 plis internes. Prevoit le cas ou la
+  |          selection est vide en utilisant la proportion de cas
+  |          dans l'entrainement. Predit sur le test externe.
+  +-- OUT  : 4 colonnes, Classique et Ridge pour Forward et Backward.
 
 - calculer_metriques(y, probabilites, seuil=0.5)
-  |-- IN   : statuts observes, probabilites hors plis et seuil de classe.
+  |-- IN   : statuts observes et probabilites hors plis des 8 modeles.
   |-- FAIT :
-  |   - Sur les probabilites : MSE (score de Brier), log loss, AUC ROC
-  |     et precision moyenne (AP).
-  |   - Au seuil de 0,50 : classe positive si probabilite >= 0,50.
+  |   - Avec les probabilites : MSE (score de Brier), log loss,
+  |     AUC ROC et precision moyenne (AP).
+  |   - Au seuil 0,50 : classe positive si probabilite >= 0,50.
   |     Calcule accuracy, accuracy equilibree, rappel, specificite,
-  |     precision, F1 et matrice de confusion.
-  |   - VN = vrais negatifs, FP = faux positifs, FN = faux negatifs,
-  |     VP = vrais positifs.
-  +-- OUT  : tableau des metriques et tableau VN/FP/FN/VP, par modele.
+  |     precision et F1.
+  |   - Extrait VN, FP, FN et VP de la matrice de confusion.
+  +-- OUT  : tableau de 10 metriques et tableau des 4 effectifs,
+             avec une ligne par modele.
 
-- EXECUTION :
-  |-- Combine les deux tableaux de probabilites hors plis.
-  |-- Trace les 6 courbes ROC ensemble avec leurs AUC.
-  |-- Affiche les deux tableaux dans le terminal.
-  |-- Les logistiques classiques apres Forward/Backward illustrent les
-  |   OR et ne figurent pas dans cette comparaison ROC actuelle.
-  +-- plt.show() ouvre les 15 figures preparees au fil du script.
+- afficher_tableau_metriques(sortie_metriques, seuil)
+  |-- IN   : tableau de 10 metriques et seuil de classification.
+  |-- FAIT : affiche accuracy, precision, rappel, F1 et AUC ROC
+  |          a trois decimales, une ligne par modele. Colore en vert
+  |          le maximum de chaque colonne, ex aequo compris.
+  |          L'AFDM ne figure pas dans ce tableau.
+  +-- OUT  : aucun retour. FIGURE : tableau comparatif des 8 modeles.
+
+
+6.4 CE QUI S'AFFICHE
+--------------------
+- ROC Forward AIC  : Classique forward, Ridge forward, LASSO,
+  ADPLS et foret aleatoire.
+- ROC Backward AIC : Classique backward, Ridge backward, LASSO,
+  ADPLS et foret aleatoire.
+- LASSO, ADPLS et foret reutilisent les memes predictions hors plis
+  dans les deux figures.
+- Figure-tableau  : les 8 modeles, dont le classique complet,
+  LASSO, ADPLS et foret. Le terminal affiche aussi ce tableau et
+  les matrices de confusion.
+- enregistrer_figures() exporte les 17 figures dans le dossier figures/.
+  Le numero suit leur ordre de creation, puis vient un nom descriptif.
+

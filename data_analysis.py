@@ -5,7 +5,7 @@
 3. Chercher un modèle plus court avec l'AIC, par ajouts puis par retraits.
 4. Ajuster Ridge sur les sélections AIC et LASSO sur toutes les covariables.
 5. Ajuster l'ADPLS et la forêt aléatoire.
-6. Comparer les prédictions hors entraînement et ouvrir les figures.
+6. Comparer les prédictions hors entraînement et enregistrer les figures.
 """
 # %% Imports
 # ###########################################################################
@@ -14,7 +14,12 @@
 
 from pathlib import Path
 
+import matplotlib
+
+# Le moteur Agg produit les PNG sans ouvrir de fenêtres.
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.ticker import PercentFormatter
 import numpy as np
 import pandas as pd
 import statsmodels.api as sm
@@ -41,6 +46,50 @@ from sklearn.model_selection import GridSearchCV, StratifiedKFold, cross_val_pre
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from statsmodels.tools.sm_exceptions import PerfectSeparationError
+
+# %% Configuration des figures
+# ###########################################################################
+# FIGURES | Harmoniser le style et conserver l'ordre de création
+# ###########################################################################
+
+plt.rcParams.update({
+    "font.family": "DejaVu Sans",
+    "font.size": 10,
+    "text.color": "#1f3342",
+    "axes.labelcolor": "#1f3342",
+    "axes.edgecolor": "#9eabb5",
+    "axes.spines.top": False,
+    "axes.spines.right": False,
+    "axes.titleweight": "bold",
+    "axes.titlepad": 12,
+    "axes.labelpad": 8,
+    "xtick.color": "#435866",
+    "ytick.color": "#435866",
+    "figure.titlesize": 15,
+    "figure.titleweight": "bold",
+    "legend.framealpha": 0.95,
+    "legend.edgecolor": "#dbe4eb",
+})
+
+dossier_figures = Path(__file__).with_name("figures")
+figures_a_enregistrer = []
+
+
+def creer_figure(nom_fichier, *dimensions, **options):
+    """Crée une figure et note son nom dans l'ordre du script."""
+    figure, axes = plt.subplots(*dimensions, layout="constrained", **options)
+    figures_a_enregistrer.append((nom_fichier, figure))
+    return figure, axes
+
+
+def enregistrer_figures():
+    """Exporte les figures en PNG numérotés, puis libère leur mémoire."""
+    dossier_figures.mkdir(exist_ok=True)
+    for numero, (nom_fichier, figure) in enumerate(figures_a_enregistrer, 1):
+        chemin = dossier_figures / f"{numero:02d}_{nom_fichier}.png"
+        figure.savefig(chemin, dpi=180, facecolor="white")
+        plt.close(figure)
+        print(f"[Figures] {chemin.name}", flush=True)
 
 # %% 1. Exploration par AFDM
 # ###########################################################################
@@ -73,6 +122,7 @@ def afdm_inclusion(AFDM_entree_donnees):
     # Le bras, les dates calendaires et les mesures de suivi restent hors des axes.
     AFDM_entree_colonnes_qualitatives = [
         "AGE_CLASS",
+        "SEX",
         "INCL_SEPSIS_YN",
         "INCL_AKIN",
         "INCL_IMV",
@@ -151,9 +201,12 @@ def afdm_inclusion(AFDM_entree_donnees):
     # La décomposition donne les axes. La valeur propre est le carré de la
     # valeur singulière divisé par le nombre de patients.
     print("[AFDM] Calcul des axes factoriels, des coordonnées et des contributions.", flush=True)
-    _, AFDM_sortie_valeurs_singulieres, AFDM_sortie_vecteurs = np.linalg.svd(
-        AFDM_entree_matrice, full_matrices=False
-    )
+
+    #### debut execution de l'AFDM 
+    _, AFDM_sortie_valeurs_singulieres, AFDM_sortie_vecteurs = np.linalg.svd(AFDM_entree_matrice, full_matrices=False)
+    #### fin execution de l'AFDM 
+
+
     AFDM_sortie_valeurs_propres = AFDM_sortie_valeurs_singulieres**2 / len(AFDM_entree_donnees)
     # Chaque axe porte un nom et sa fraction de l'inertie totale en pourcentage.
     AFDM_sortie_axes = pd.Index([f"Dim {i + 1}" for i in range(len(AFDM_sortie_valeurs_propres))])
@@ -192,6 +245,7 @@ def afdm_inclusion(AFDM_entree_donnees):
         index=AFDM_entree_quantitatives.columns,
         columns=deux_premiers_axes,
     )
+    # Les figures sont préparées ici et enregistrées à la fin du script.
     afficher_plans(
         AFDM_sortie_inertie, AFDM_sortie_scores_standardises,
         AFDM_sortie_correlations, AFDM_entree_qualitatives,
@@ -219,7 +273,8 @@ def afficher_plans(
     # variables quantitatives et le biplot ajoute les patients et des modalités.
     for biplot in (False, True):
         # Utiliser la même unité horizontale et verticale pour lire les distances.
-        _, ax = plt.subplots(figsize=(10, 8), layout="constrained")
+        nom_fichier = "afdm_biplot" if biplot else "afdm_cercle_correlations"
+        _, ax = creer_figure(nom_fichier, figsize=(10, 8))
         ax.axhline(0, color="0.8", linewidth=0.8)
         ax.axvline(0, color="0.8", linewidth=0.8)
         ax.set_aspect("equal", adjustable="box")
@@ -231,6 +286,7 @@ def afficher_plans(
         echelle = 1
         if biplot:
             ax.set_title("Biplot de l’AFDM à l’inclusion")
+            # Tous les patients sont représentés, même ceux dont une valeur a été imputée.
             ax.scatter(*AFDM_sortie_scores_standardises.to_numpy().T, s=16, alpha=0.35, color="0.35",
                        label=f"Patients (n={len(AFDM_sortie_scores_standardises)})")
             # Le même facteur agrandit toutes les flèches pour la lisibilité.
@@ -247,6 +303,7 @@ def afficher_plans(
                     AFDM_sortie_modalites.append(
                         (impact[modalite], f"{col}={modalite}", centre.to_numpy())
                     )
+            # Retenir six étiquettes pour éviter de surcharger le plan.
             AFDM_sortie_modalites.sort(key=lambda item: item[0], reverse=True)
             for rang, (_, nom, (x, y)) in enumerate(AFDM_sortie_modalites[:6]):
                 ax.scatter(x, y, marker="D", s=24, color="#ad5100", zorder=4,
@@ -296,6 +353,7 @@ def preparer_donnees_logistiques(LOGISTIQUE_entree_donnees):
     LOGISTIQUE_entree_cible = "PNEUMONIA_YN"
     LOGISTIQUE_entree_covariables_binaires = [
         "ARM_NUM",
+        "SEX",
         "INCL_IMV",
         "INCL_SEPSIS_YN",
         "INCL_AKIN",
@@ -350,6 +408,7 @@ def preparer_donnees_logistiques(LOGISTIQUE_entree_donnees):
     LOGISTIQUE_entree_X = LOGISTIQUE_entree_table.drop(columns=LOGISTIQUE_entree_cible)
     # pop retire la colonne BMI au moment où sa version par 5 points est ajoutée.
     LOGISTIQUE_entree_X["BMI_par_5"] = LOGISTIQUE_entree_X.pop("BMI") / 5
+    # Retirer une modalité de référence pour éviter une redondance avec la constante.
     LOGISTIQUE_entree_X = pd.get_dummies(
         LOGISTIQUE_entree_X, columns=["Acidaemia_reason_admin"], drop_first=True, dtype=float
     ).astype(float)
@@ -376,6 +435,7 @@ def regression_logistique_classique(
         LOGISTIQUE_entree_echelles = pd.Series(
             LOGISTIQUE_entree_standardisation.scale_, index=LOGISTIQUE_entree_X.columns
         )
+    # Une colonne de 1 permet d'estimer le niveau de base du modèle.
     LOGISTIQUE_entree_X_standardise = sm.add_constant(
         LOGISTIQUE_entree_X_standardise, has_constant="add"
     )
@@ -423,14 +483,20 @@ def regression_logistique_classique(
     print("[Régression logistique] Analyse terminée.", flush=True)
     return LOGISTIQUE_sortie_modele, LOGISTIQUE_sortie_or_ajustes, LOGISTIQUE_sortie_effectifs
 
-def afficher_forest_plot(LOGISTIQUE_sortie_or_ajustes, *, titre="Régression logistique classique — pneumonie"):
+def afficher_forest_plot(
+    LOGISTIQUE_sortie_or_ajustes, *,
+    titre="Régression logistique classique — pneumonie",
+    nom_fichier="or_logistique_classique_complete",
+):
 
     # Un point par terme, son IC de Wald à 95 % et sa p-value sur la droite.
     # La ligne verticale à OR = 1 donne la référence pour chaque terme.
     LOGISTIQUE_sortie_or, LOGISTIQUE_sortie_ic_bas, LOGISTIQUE_sortie_ic_haut = (
         LOGISTIQUE_sortie_or_ajustes.iloc[:, :3].to_numpy().T
     )
-    _, LOGISTIQUE_sortie_axes_forest = plt.subplots(figsize=(10, 12), layout="constrained")
+    hauteur = max(4.8, 2 + 0.28 * len(LOGISTIQUE_sortie_or_ajustes))
+    _, LOGISTIQUE_sortie_axes_forest = creer_figure(nom_fichier, figsize=(10.5, hauteur))
+    # Matplotlib attend les distances entre l'OR et chaque borne de l'intervalle.
     LOGISTIQUE_sortie_axes_forest.errorbar(
         LOGISTIQUE_sortie_or, LOGISTIQUE_sortie_or_ajustes.index,
         xerr=[LOGISTIQUE_sortie_or - LOGISTIQUE_sortie_ic_bas,
@@ -444,6 +510,8 @@ def afficher_forest_plot(LOGISTIQUE_sortie_or_ajustes, *, titre="Régression log
         xscale="log",
     )
     LOGISTIQUE_sortie_axes_forest.invert_yaxis()
+    LOGISTIQUE_sortie_axes_forest.grid(axis="y", color="#e3eaf0", linewidth=0.7)
+    LOGISTIQUE_sortie_axes_forest.set_axisbelow(True)
     LOGISTIQUE_sortie_axes_forest.text(
         1.02, 1.01, "p-value", transform=LOGISTIQUE_sortie_axes_forest.transAxes,
         fontweight="bold",
@@ -457,6 +525,7 @@ def afficher_forest_plot(LOGISTIQUE_sortie_or_ajustes, *, titre="Régression log
 
 # ----- Exécution : préparer X et y une seule fois, puis ajuster le modèle complet -----
 LOGISTIQUE_entree_donnees = AFDM_entree_donnees
+# Le tableau préparé sert aussi aux sélections et aux modèles qui suivent.
 LOGISTIQUE_entree_X, LOGISTIQUE_entree_y = preparer_donnees_logistiques(LOGISTIQUE_entree_donnees)
 (
     LOGISTIQUE_sortie_modele,
@@ -485,6 +554,7 @@ def selection_stepwise_aic(LOGISTIQUE_entree_modele_complet, *, direction, affic
 
     if direction not in ("forward", "backward"):
         raise ValueError("La direction doit être forward ou backward.")
+    # Repartir de la matrice standardisée du Logit, constante comprise.
     LOGISTIQUE_entree_X = LOGISTIQUE_entree_modele_complet.model.data.orig_exog
     LOGISTIQUE_entree_y = LOGISTIQUE_entree_modele_complet.model.endog
     # Le motif d'acidémie entre ou sort en bloc avec toutes ses indicatrices.
@@ -494,6 +564,7 @@ def selection_stepwise_aic(LOGISTIQUE_entree_modele_complet, *, direction, affic
         LOGISTIQUE_entree_blocs.setdefault(bloc, []).append(col)
 
     def colonnes(blocs):
+        # Restituer les colonnes dans leur ordre initial, y compris les indicatrices.
         noms = []
         for bloc, indicatrices in LOGISTIQUE_entree_blocs.items():
             if bloc in blocs:
@@ -508,6 +579,7 @@ def selection_stepwise_aic(LOGISTIQUE_entree_modele_complet, *, direction, affic
             ).fit(disp=False, warn_convergence=False)
         except (np.linalg.LinAlgError, PerfectSeparationError):
             return np.inf
+        # Attribuer un score inutilisable si l'algorithme n'a pas convergé.
         return modele.aic if modele.mle_retvals["converged"] else np.inf
 
     forward = direction == "forward"
@@ -520,15 +592,18 @@ def selection_stepwise_aic(LOGISTIQUE_entree_modele_complet, *, direction, affic
         LOGISTIQUE_sortie_blocs = set(LOGISTIQUE_entree_blocs)
         LOGISTIQUE_sortie_aic = LOGISTIQUE_entree_modele_complet.aic
         action, depart = "Retrait", "Modèle complet"
+    # La première ligne du graphique correspond au modèle avant tout changement.
     LOGISTIQUE_sortie_historique = [(depart, LOGISTIQUE_sortie_aic)]
     if afficher:
         print(f"\n[Stepwise {direction}] AIC de départ = {LOGISTIQUE_sortie_aic:.3f}", flush=True)
     # À chaque tour, essayer un seul changement et garder le meilleur AIC.
     while True:
+        # Tester les blocs absents en forward et les blocs présents en backward.
         if forward:
             blocs_a_tester = LOGISTIQUE_entree_blocs.keys() - LOGISTIQUE_sortie_blocs
         else:
             blocs_a_tester = LOGISTIQUE_sortie_blocs
+        # Réinitialiser la comparaison des candidats à chaque étape.
         meilleur_aic = np.inf
         meilleur_bloc = None
         meilleurs_blocs = None
@@ -538,6 +613,7 @@ def selection_stepwise_aic(LOGISTIQUE_entree_modele_complet, *, direction, affic
                 blocs_candidats = LOGISTIQUE_sortie_blocs | {bloc}
             else:
                 blocs_candidats = LOGISTIQUE_sortie_blocs - {bloc}
+            # Ajuster le candidat avant de décider si ce changement est préférable.
             aic_candidat = ajuster(blocs_candidats)
             if aic_candidat < meilleur_aic:
                 meilleur_aic = aic_candidat
@@ -547,32 +623,38 @@ def selection_stepwise_aic(LOGISTIQUE_entree_modele_complet, *, direction, affic
         # Arrêter dès qu'aucun ajout ou retrait n'améliore l'AIC.
         if meilleur_bloc is None or meilleur_aic >= LOGISTIQUE_sortie_aic - 1e-8:
             break
+        # Enregistrer uniquement le changement accepté et repartir de ce modèle.
         LOGISTIQUE_sortie_blocs = meilleurs_blocs
         LOGISTIQUE_sortie_aic = meilleur_aic
         LOGISTIQUE_sortie_historique.append((f"{action} {meilleur_bloc}", LOGISTIQUE_sortie_aic))
         if afficher:
             print(f"  {action} {meilleur_bloc} — AIC = {LOGISTIQUE_sortie_aic:.3f}", flush=True)
 
+    # Les colonnes servent au réajustement. L'historique sert au graphique.
     return colonnes(LOGISTIQUE_sortie_blocs), LOGISTIQUE_sortie_historique
 
 
 def afficher_evolution_aic(LOGISTIQUE_sortie_historiques_aic):
     """Affiche les étapes retenues, dans l'ordre de la sélection."""
+    # Adapter la hauteur au parcours le plus long et partager l'échelle d'AIC.
     nb_etapes = max(len(historique) for historique in LOGISTIQUE_sortie_historiques_aic.values())
-    figure, axes = plt.subplots(
-        1, 2, figsize=(15, max(5, 0.31 * nb_etapes)), sharex=True, layout="constrained",
+    figure, axes = creer_figure(
+        "parcours_selection_aic", 1, 2, figsize=(15, max(5, 0.31 * nb_etapes)), sharex=True,
     )
     figure.suptitle("Évolution de l’AIC pendant la sélection des variables")
 
     for ax, direction in zip(axes, ("forward", "backward")):
+        # Séparer les noms des changements et les scores à placer sur le graphique.
         libelles, valeurs_aic = zip(*LOGISTIQUE_sortie_historiques_aic[direction])
         etapes = np.arange(len(libelles))
         couleur = "#185c98" if direction == "forward" else "#08796b"
         ax.plot(valeurs_aic, etapes, marker="o", markersize=4, color=couleur)
         ax.set_yticks(etapes, [f"{i}. {libelle}" for i, libelle in enumerate(libelles)])
+        # Lire du modèle de départ en haut au dernier modèle en bas.
         ax.invert_yaxis()
         ax.set(title=direction.capitalize(), xlabel="AIC", xmargin=0.14)
         ax.grid(axis="x", alpha=0.25)
+        # Inscrire le score près du point pour pouvoir lire la baisse exacte.
         for etape, aic in zip(etapes, valeurs_aic):
             ax.annotate(f"{aic:.2f}", (aic, etape), xytext=(6, 0),
                         textcoords="offset points", va="center", fontsize=8)
@@ -587,12 +669,14 @@ for direction in ("forward", "backward"):
     LOGISTIQUE_sortie_colonnes, LOGISTIQUE_sortie_historiques_aic[direction] = selection_stepwise_aic(
         LOGISTIQUE_sortie_modele, direction=direction,
     )
+    # Réajuster dans les unités de X pour récupérer les OR et leurs IC.
     LOGISTIQUE_sortie_modele_stepwise, LOGISTIQUE_sortie_or_stepwise, _ = (
         regression_logistique_classique(
             LOGISTIQUE_entree_X[LOGISTIQUE_sortie_colonnes], LOGISTIQUE_entree_y,
             LOGISTIQUE_entree_effectif_total=len(LOGISTIQUE_entree_donnees),
         )
     )
+    # Stocker les résultats par direction pour les comparatifs de la section suivante.
     LOGISTIQUE_sortie_modeles_stepwise[direction] = LOGISTIQUE_sortie_modele_stepwise
     LOGISTIQUE_sortie_tables_stepwise[direction] = LOGISTIQUE_sortie_or_stepwise
     print(f"Régression classique après sélection {direction} — AIC = {LOGISTIQUE_sortie_modele_stepwise.aic:.3f}")
@@ -613,8 +697,10 @@ def _creer_estimateur_logistique(*, penalite, **parametres):
     # Depuis scikit-learn 1.8, l1_ratio et C remplacent penalty.
     if Version(sklearn_version).release[:2] < (1, 8):
         return LogisticRegression(penalty=penalite, **parametres)
+    # Sur les versions récentes, C infini désactive la pénalité.
     if penalite is None:
         return LogisticRegression(C=np.inf, **parametres)
+    # Sur ces versions, l1_ratio = 1 donne LASSO et l1_ratio = 0 donne Ridge.
     return LogisticRegression(l1_ratio=float(penalite == "l1"), **parametres)
 
 
@@ -638,6 +724,7 @@ def regression_logistique_ridge(LOGISTIQUE_entree_X, LOGISTIQUE_entree_y, *, aff
         cv=StratifiedKFold(n_splits=5, shuffle=True, random_state=43),
         error_score="raise",
     )
+    # GridSearchCV réajuste automatiquement le meilleur pipeline sur toute l'entrée.
     return LOGISTIQUE_sortie_recherche.fit(LOGISTIQUE_entree_X, LOGISTIQUE_entree_y)
 
 
@@ -652,6 +739,7 @@ def regression_logistique_lasso(LOGISTIQUE_entree_X, LOGISTIQUE_entree_y):
             penalite="l1", solver="saga", max_iter=15000, random_state=42,
         ),
     )
+    # La log loss est stockée avec un signe négatif pour que le score se maximise.
     LOGISTIQUE_sortie_recherche = GridSearchCV(
         LOGISTIQUE_entree_pipeline,
         {"logisticregression__C": np.logspace(-3, 2, 11)},
@@ -664,20 +752,24 @@ def regression_logistique_lasso(LOGISTIQUE_entree_X, LOGISTIQUE_entree_y):
 def afficher_validation_penalisation(LOGISTIQUE_sortie_modeles_penalises):
     """Trace la log loss de la recherche finale sur les plis internes."""
 
-    _, axes = plt.subplots(
-        1, len(LOGISTIQUE_sortie_modeles_penalises), figsize=(15, 5),
-        sharey=True, layout="constrained",
+    _, axes = creer_figure(
+        "validation_penalisation_ridge_lasso",
+        1, len(LOGISTIQUE_sortie_modeles_penalises), figsize=(15, 5), sharey=True,
     )
     for ax, (nom, recherche) in zip(axes, LOGISTIQUE_sortie_modeles_penalises.items()):
+        # cv_results_ contient un score moyen et un écart-type pour chaque C testé.
         resultats = recherche.cv_results_
         lambdas = 1 / np.asarray(resultats["param_logisticregression__C"], dtype=float)
+        # La grille est construite en C. Trier son inverse pour tracer lambda.
         ordre = np.argsort(lambdas)
         log_loss = -resultats["mean_test_score"]
+        # Les barres montrent la dispersion entre plis, en écart-type.
         ecart_type = resultats["std_test_score"]
         ax.errorbar(
             lambdas[ordre], log_loss[ordre], yerr=ecart_type[ordre],
             marker="o", markersize=4, capsize=3, label="Moyenne ± 1 écart-type",
         )
+        # Reporter exactement le choix fait par GridSearchCV.
         lambda_retenu = lambdas[recherche.best_index_]
         ax.axvline(lambda_retenu, linestyle="--", color="0.4",
                    label=f"λ retenu = {lambda_retenu:g}")
@@ -705,15 +797,19 @@ def calculer_intervalles_bootstrap_penalises(
     LOGISTIQUE_sortie_intervalles = {}
     for nom, recherche in LOGISTIQUE_sortie_modeles_penalises.items():
         print(f"[{nom}] Calcul des intervalles bootstrap sur {repetitions} tirages.", flush=True)
+        # Chaque Ridge rééchantillonne sa matrice réduite et LASSO sa matrice complète.
         X_modele = LOGISTIQUE_entree_X[recherche.feature_names_in_]
         coefficients = np.empty((repetitions, X_modele.shape[1]))
         # Même suite de tirages pour Ridge et LASSO.
         generateur = np.random.default_rng(42)
         for repetition in range(repetitions):
+            # Tirer autant de lignes que de patients, avec remplacement.
             indices = generateur.integers(len(LOGISTIQUE_entree_X), size=len(LOGISTIQUE_entree_X))
+            # Cloner la configuration sans reprendre les coefficients déjà ajustés.
             modele = clone(recherche.best_estimator_).fit(
                 X_modele.iloc[indices], LOGISTIQUE_entree_y.iloc[indices],
             )
+            # Comparer les tirages après avoir remis leurs coefficients à la même échelle.
             coefficients[repetition] = _coefficients_dans_unites_origine(modele)
         # Les quantiles 2,5 % et 97,5 % résument la variabilité des estimations.
         LOGISTIQUE_sortie_intervalles[nom] = pd.DataFrame(
@@ -726,12 +822,14 @@ def calculer_intervalles_bootstrap_penalises(
 
 def afficher_selection_lasso(LOGISTIQUE_sortie_coefficients_lasso):
 
+    # Seuls les coefficients exactement nuls entrent dans la liste des termes annulés.
     LOGISTIQUE_sortie_annules = LOGISTIQUE_sortie_coefficients_lasso.eq(0)
     LOGISTIQUE_sortie_termes_annules = LOGISTIQUE_sortie_annules.index[LOGISTIQUE_sortie_annules]
     LOGISTIQUE_sortie_termes_retenus = LOGISTIQUE_sortie_annules.index[~LOGISTIQUE_sortie_annules]
-    _, LOGISTIQUE_sortie_axes_lasso = plt.subplots(figsize=(11, 9), layout="constrained")
+    _, LOGISTIQUE_sortie_axes_lasso = creer_figure("termes_retenus_et_annules_lasso", figsize=(11, 9))
     LOGISTIQUE_sortie_axes_lasso.set_title("LASSO — sélection dans le modèle final")
     LOGISTIQUE_sortie_axes_lasso.set_axis_off()
+    # Dessiner la liste des zéros à gauche et les termes retenus à droite.
     for x, titre, termes in (
         (0.02, "Coefficient nul", LOGISTIQUE_sortie_termes_annules),
         (0.52, "Coefficient non nul", LOGISTIQUE_sortie_termes_retenus),
@@ -743,13 +841,16 @@ def afficher_selection_lasso(LOGISTIQUE_sortie_coefficients_lasso):
             x, 0.91, "\n".join(termes) or "Aucun terme", va="top", fontsize=10, linespacing=1.5
         )
 
-def afficher_or_selection(titre, tables):
+def afficher_or_selection(titre, tables, *, nom_fichier):
     """Affiche les estimations et intervalles sur des lignes communes."""
+    # Utiliser l'union des termes dans l'ordre où ils apparaissent dans les tableaux.
     termes = pd.Index(dict.fromkeys(terme for table in tables.values() for terme in table.index))
-    figure, axes = plt.subplots(
-        1, len(tables), figsize=(6 + 3 * len(tables), max(5, 0.38 * len(termes) + 2)),
-        sharex=True, sharey=True, layout="constrained",
+    figure, axes = creer_figure(
+        nom_fichier, 1, len(tables),
+        figsize=(6 + 3 * len(tables), max(5, 0.38 * len(termes) + 2)),
+        sharex=True, sharey=True,
     )
+    # Gérer une figure individuelle et un comparatif avec la même boucle.
     axes = np.atleast_1d(axes)
     figure.suptitle(titre)
     positions = pd.Series(np.arange(len(termes)), index=termes)
@@ -757,9 +858,11 @@ def afficher_or_selection(titre, tables):
         ax.axvline(1, linestyle="--", color="0.55")
         ax.set(title=f"{nom} · {len(table)} termes", xlabel="Odds ratio ajusté", xscale="log")
         ax.grid(axis="y", alpha=0.18)
+        # Un modèle reçoit un point uniquement sur les lignes de son tableau.
         lignes = positions.loc[table.index]
         ax.hlines(lignes, table["IC 95 % bas"], table["IC 95 % haut"], color=couleur)
         ax.scatter(table["OR ajusté"], lignes, color=couleur, s=24, zorder=3)
+        # Les tableaux classiques portent les p-values. Les pénalisés portent le bootstrap.
         if "p-value" in table:
             ax.text(1.02, 1.01, "p-value", transform=ax.transAxes, fontweight="bold")
             for terme, p_value in table["p-value"].items():
@@ -782,7 +885,9 @@ LOGISTIQUE_sortie_modele_ridge_forward = regression_logistique_ridge(
 LOGISTIQUE_sortie_modele_ridge_backward = regression_logistique_ridge(
     LOGISTIQUE_entree_X[LOGISTIQUE_sortie_tables_stepwise["backward"].index], LOGISTIQUE_entree_y,
 )
+# LASSO part de toutes les covariables et effectue sa propre sélection.
 LOGISTIQUE_sortie_modele_lasso = regression_logistique_lasso(LOGISTIQUE_entree_X, LOGISTIQUE_entree_y)
+# Regrouper les trois ajustements pour parcourir leurs résultats de la même façon.
 LOGISTIQUE_sortie_modeles_penalises = {
     "Ridge forward": LOGISTIQUE_sortie_modele_ridge_forward,
     "Ridge backward": LOGISTIQUE_sortie_modele_ridge_backward,
@@ -799,6 +904,7 @@ LOGISTIQUE_sortie_intervalles_bootstrap = calculer_intervalles_bootstrap_penalis
 LOGISTIQUE_sortie_tables_penalisees = {}
 for nom, modele in LOGISTIQUE_sortie_modeles_penalises.items():
     table = LOGISTIQUE_sortie_intervalles_bootstrap[nom].copy()
+    # Une augmentation d'une unité multiplie les odds par exp(coefficient).
     table["OR ajusté"] = np.exp(_coefficients_dans_unites_origine(modele.best_estimator_))
     LOGISTIQUE_sortie_tables_penalisees[nom] = table
 
@@ -806,6 +912,7 @@ LOGISTIQUE_sortie_coefficients_lasso = pd.Series(
     LOGISTIQUE_sortie_modele_lasso.best_estimator_.named_steps["logisticregression"].coef_[0],
     index=LOGISTIQUE_entree_X.columns,
 )
+# Pour les comparatifs, garder uniquement les termes actifs du LASSO.
 LOGISTIQUE_sortie_variables_lasso = LOGISTIQUE_sortie_coefficients_lasso[
     LOGISTIQUE_sortie_coefficients_lasso.ne(0)
 ].index
@@ -816,14 +923,23 @@ afficher_selection_lasso(LOGISTIQUE_sortie_coefficients_lasso)
 
 # Quatre figures individuelles et deux comparaisons avec les termes non nuls du LASSO.
 LOGISTIQUE_sortie_table_lasso = LOGISTIQUE_sortie_tables_penalisees["LASSO"]
-afficher_or_selection("Odds ratios du LASSO", {"LASSO": LOGISTIQUE_sortie_table_lasso})
+afficher_or_selection(
+    "Odds ratios du LASSO", {"LASSO": LOGISTIQUE_sortie_table_lasso}, nom_fichier="or_lasso",
+)
 for direction in ("forward", "backward"):
     nom_classique = f"Classique {direction}"
     nom_ridge = f"Ridge {direction}"
+    # Le classique et Ridge d'une direction utilisent la même liste AIC.
     table_classique = LOGISTIQUE_sortie_tables_stepwise[direction]
     table_ridge = LOGISTIQUE_sortie_tables_penalisees[nom_ridge]
-    afficher_forest_plot(table_classique, titre=f"Odds ratios — {nom_classique}")
-    afficher_or_selection(f"Odds ratios — {nom_ridge}", {nom_ridge: table_ridge})
+    afficher_forest_plot(
+        table_classique, titre=f"Odds ratios — {nom_classique}",
+        nom_fichier=f"or_logistique_classique_{direction}",
+    )
+    afficher_or_selection(
+        f"Odds ratios — {nom_ridge}", {nom_ridge: table_ridge},
+        nom_fichier=f"or_ridge_{direction}",
+    )
     afficher_or_selection(
         f"Sélection {direction} AIC et LASSO",
         {
@@ -831,6 +947,7 @@ for direction in ("forward", "backward"):
             nom_ridge: table_ridge,
             "LASSO": LOGISTIQUE_sortie_table_lasso.loc[LOGISTIQUE_sortie_variables_lasso],
         },
+        nom_fichier=f"or_comparatif_{direction}_classique_ridge_lasso",
     )
 
 # %% 5. ADPLS et forêt aléatoire
@@ -854,6 +971,7 @@ def analyse_discriminante_pls(ADPLS_entree_X, ADPLS_entree_y):
         _creer_estimateur_logistique(penalite=None, max_iter=2000),
     )
     ADPLS_entree_cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=43)
+    # Limiter la grille à 10 composantes et au nombre de colonnes de X.
     ADPLS_entree_nb_composantes_max = min(10, ADPLS_entree_X.shape[1])
     # Le nombre de composantes est réglé dans les plis internes.
     ADPLS_sortie_modele = GridSearchCV(
@@ -863,6 +981,7 @@ def analyse_discriminante_pls(ADPLS_entree_X, ADPLS_entree_y):
         cv=ADPLS_entree_cv,
         error_score="raise",
     )
+    # Conserver le meilleur pipeline réajusté sur les données fournies.
     ADPLS_sortie_modele.fit(ADPLS_entree_X, ADPLS_entree_y)
     print(
         f"[ADPLS] Composantes retenues sur les données complètes : "
@@ -874,15 +993,18 @@ def analyse_discriminante_pls(ADPLS_entree_X, ADPLS_entree_y):
 
 def afficher_plans_adpls(ADPLS_entree_X, ADPLS_entree_y, ADPLS_sortie_modele):
     """Trace les corrélations et les patients sur un plan PLS à deux axes."""
+    # Récupérer l'étape PLS séparément du classifieur final.
     ADPLS_sortie_projection = ADPLS_sortie_modele.best_estimator_.named_steps["scorespls"]
     nb_composantes = ADPLS_sortie_projection.n_components
     sous_titre = "Deux premières composantes du modèle final"
     if nb_composantes == 1:
         # Une seconde composante est calculée uniquement pour dessiner le plan.
         ADPLS_sortie_projection = PLSRegression(n_components=2, scale=True)
+        # Cet ajustement descriptif sert seulement à la figure.
         ADPLS_sortie_projection.fit(ADPLS_entree_X, ADPLS_entree_y)
         sous_titre = "Plan descriptif à deux composantes · modèle prédictif à une composante"
 
+    # Chaque ligne est un patient et chaque colonne un axe du plan.
     ADPLS_sortie_scores = pd.DataFrame(
         ADPLS_sortie_projection.transform(ADPLS_entree_X)[:, :2],
         index=ADPLS_entree_X.index, columns=["PLS 1", "PLS 2"],
@@ -893,18 +1015,22 @@ def afficher_plans_adpls(ADPLS_entree_X, ADPLS_entree_y, ADPLS_sortie_modele):
         axe: ADPLS_entree_X.corrwith(ADPLS_sortie_scores[axe])
         for axe in ADPLS_sortie_scores.columns
     })
+    # Nommer les dix flèches les plus longues sur le cercle.
     termes_etiquetes = ADPLS_sortie_correlations.pow(2).sum(axis=1).nlargest(10).index
 
     ADPLS_sortie_scores_standardises = ADPLS_sortie_scores / ADPLS_sortie_scores.std(ddof=0)
+    # Agrandir toutes les flèches du biplot par le même facteur.
     facteur_biplot = 0.7 * np.abs(ADPLS_sortie_scores_standardises.to_numpy()).max()
 
-    figure, axes = plt.subplots(1, 2, figsize=(15, 7), layout="constrained")
+    figure, axes = creer_figure("adpls_cercle_correlations_et_biplot", 1, 2, figsize=(15, 7))
     figure.suptitle(f"ADPLS — {sous_titre}")
     cercle, biplot = axes
     cercle.set(title="Cercle des corrélations", xlim=(-1.12, 1.12), ylim=(-1.12, 1.12))
+    # Le cercle unité donne le repère des corrélations sur les deux axes.
     cercle.add_patch(plt.Circle((0, 0), 1, fill=False, edgecolor="0.45"))
 
     for code, nom, couleur in ((0, "Sans pneumonie", "#185c98"), (1, "Avec pneumonie", "#b45309")):
+        # Séparer les points selon la classe observée pour la légende.
         patients = ADPLS_sortie_scores_standardises.loc[ADPLS_entree_y.eq(code)]
         biplot.scatter(patients["PLS 1"], patients["PLS 2"], s=18, alpha=0.45,
                        color=couleur, label=f"{nom} (n={len(patients)})")
@@ -916,6 +1042,7 @@ def afficher_plans_adpls(ADPLS_entree_X, ADPLS_entree_y, ADPLS_sortie_modele):
         ax.axhline(0, color="0.8", linewidth=0.8)
         ax.axvline(0, color="0.8", linewidth=0.8)
         for terme, (x, y) in (ADPLS_sortie_correlations * facteur).iterrows():
+            # Les flèches étiquetées ressortent sans masquer les autres variables.
             couleur = "#08796b" if terme in termes_etiquetes else "0.72"
             ax.annotate("", (x, y), xytext=(0, 0),
                         arrowprops={"arrowstyle": "->", "color": couleur, "linewidth": 0.8})
@@ -933,6 +1060,7 @@ def foret_aleatoire(FORET_entree_X, FORET_entree_y):
     print("[Forêt aléatoire] Ajustement du modèle.", flush=True)
     # Les arbres utilisent les valeurs dans leurs unités de départ.
     FORET_sortie_modele = RandomForestClassifier(random_state=42)
+    # Les probabilités seront obtenues en combinant les prédictions des arbres.
     return FORET_sortie_modele.fit(FORET_entree_X, FORET_entree_y)
 
 # ----- Exécution : ajuster l'ADPLS, tracer son plan, puis ajuster la forêt -----
@@ -950,17 +1078,20 @@ FORET_sortie_modele = foret_aleatoire(LOGISTIQUE_entree_X, LOGISTIQUE_entree_y)
 def predire_hors_plis(entree_X, entree_y, entree_modeles_ajustes, plis):
     """Calcule une probabilité hors pli par patient et par modèle."""
 
+    # Inclure le Logit complet dans les métriques, en plus des modèles passés en entrée.
     entree_modeles = {
         "Classique": make_pipeline(
             StandardScaler(), _creer_estimateur_logistique(penalite=None, max_iter=2000),
         ),
         **entree_modeles_ajustes,
     }
+    # Conserver l'index de X pour joindre les prédictions du même patient.
     sortie_probabilites = pd.DataFrame(index=entree_X.index)
     for nom, estimateur in entree_modeles.items():
         print(f"[Comparaison] Validation croisée du modèle {nom}.", flush=True)
         # Chaque patient reçoit une prédiction d'un modèle ajusté sans son pli.
         # La recherche d'hyperparamètres ne voit que le reste des patients.
+        # La deuxième colonne de predict_proba correspond à la classe 1.
         sortie_probabilites[nom] = cross_val_predict(
             estimateur, entree_X, entree_y,
             cv=plis, method="predict_proba",
@@ -970,6 +1101,7 @@ def predire_hors_plis(entree_X, entree_y, entree_modeles_ajustes, plis):
 
 def predire_stepwise_hors_plis(LOGISTIQUE_entree_X, LOGISTIQUE_entree_y, plis):
     """Évalue les logistiques classique et Ridge après chaque sélection AIC."""
+    # Prévoir une colonne par combinaison de sélection et d'ajustement.
     LOGISTIQUE_sortie_probabilites_stepwise = pd.DataFrame(
         index=LOGISTIQUE_entree_X.index,
         columns=["Classique forward", "Ridge forward", "Classique backward", "Ridge backward"],
@@ -977,27 +1109,34 @@ def predire_stepwise_hors_plis(LOGISTIQUE_entree_X, LOGISTIQUE_entree_y, plis):
     )
     for numero, (entrainement, test) in enumerate(plis, 1):
         print(f"[Logistiques après AIC] Validation croisée, pli {numero}/{len(plis)}.", flush=True)
+        # Les indices du pli désignent les positions des patients dans la matrice.
         X_train = LOGISTIQUE_entree_X.iloc[entrainement]
         y_train = LOGISTIQUE_entree_y.iloc[entrainement]
         X_test = LOGISTIQUE_entree_X.iloc[test]
         # La sélection AIC ne voit que les patients d'entraînement.
         standardisation = StandardScaler().set_output(transform="pandas")
         X_train_classique = sm.add_constant(standardisation.fit_transform(X_train), has_constant="add")
+        # Appliquer au test les moyennes et écarts-types appris sur l'entraînement.
         X_test_classique = sm.add_constant(standardisation.transform(X_test), has_constant="add")
+        # Ce Logit fournit le point de départ de la sélection dans le pli.
         modele_complet = sm.Logit(y_train, X_train_classique).fit(disp=False)
         # Les deux modèles d'une même direction utilisent la même sélection.
         # Refaire l'AIC sur chaque entraînement évite d'utiliser le pli test.
         for direction in ("forward", "backward"):
             colonnes, _ = selection_stepwise_aic(modele_complet, direction=direction, afficher=False)
+            # Ajuster les deux logistiques avec les colonnes retenues dans ce pli.
             if colonnes:
                 colonnes_classiques = ["const", *colonnes]
                 classique = sm.Logit(y_train, X_train_classique[colonnes_classiques]).fit(disp=False)
+                # Prédire avec les colonnes du test dans le même ordre qu'à l'ajustement.
                 probabilites_classique = classique.predict(X_test_classique[colonnes_classiques])
+                # Ridge standardise lui-même son X brut à l'intérieur de son pipeline.
                 ridge = regression_logistique_ridge(X_train[colonnes], y_train, afficher=False)
                 probabilites_ridge = ridge.predict_proba(X_test[colonnes])[:, 1]
             else:
                 # Une sélection vide donne un modèle à constante seule.
                 probabilites_classique = probabilites_ridge = y_train.mean()
+            # Écrire les probabilités uniquement pour les patients du pli test.
             LOGISTIQUE_sortie_probabilites_stepwise.loc[
                 X_test.index, f"Classique {direction}"
             ] = probabilites_classique
@@ -1015,7 +1154,9 @@ def calculer_metriques(entree_y, entree_probabilites, *, seuil=0.5):
     sortie_confusions = {}
     for nom in entree_probabilites:
         probabilites = entree_probabilites[nom]
+        # ge inclut les patients dont la probabilité est exactement égale au seuil.
         classes = probabilites.ge(seuil)
+        # Forcer l'ordre des classes pour lire toujours VN, FP, FN, VP.
         vn, fp, fn, vp = confusion_matrix(entree_y, classes, labels=[0, 1]).ravel()
         sortie_metriques[nom] = {
             "MSE (Brier)": mean_squared_error(entree_y, probabilites),
@@ -1029,6 +1170,7 @@ def calculer_metriques(entree_y, entree_probabilites, *, seuil=0.5):
             "Précision": precision_score(entree_y, classes, zero_division=0),
             "F1": f1_score(entree_y, classes, zero_division=0),
         }
+        # Garder les effectifs bruts en plus des scores résumés.
         sortie_confusions[nom] = {"VN": vn, "FP": fp, "FN": fn, "VP": vp}
     return (
         pd.DataFrame.from_dict(sortie_metriques, orient="index"),
@@ -1036,46 +1178,71 @@ def calculer_metriques(entree_y, entree_probabilites, *, seuil=0.5):
     )
 
 
-def afficher_tableau_metriques(sortie_metriques, *, seuil):
+def fusionner_directions_identiques(sortie_metriques, nb_variables):
+    """Regroupe forward et backward en une ligne quand toutes leurs métriques sont égales."""
+    nb_variables = nb_variables.astype(str)
+    for modele in ("Classique", "Ridge"):
+        forward, backward = f"{modele} forward", f"{modele} backward"
+        if {forward, backward} <= set(sortie_metriques.index) and sortie_metriques.loc[forward].equals(
+            sortie_metriques.loc[backward]
+        ):
+            fusion = f"{modele} (forward/backward)"
+            # Afficher les deux effectifs s'ils diffèrent malgré des métriques égales.
+            if nb_variables[forward] != nb_variables[backward]:
+                nb_variables[forward] = f"{nb_variables[forward]}/{nb_variables[backward]}"
+            nb_variables = nb_variables.drop(index=backward).rename(index={forward: fusion})
+            # La ligne fusionnée garde la position de la ligne forward.
+            sortie_metriques = sortie_metriques.drop(index=backward).rename(index={forward: fusion})
+    return sortie_metriques, nb_variables
+
+
+def afficher_tableau_metriques(sortie_metriques, nb_variables, *, seuil):
     """Affiche les scores hors plis dans une figure lisible."""
-    colonnes = [
-        "Accuracy", "Précision", "Recall", "F1", "Spécificité",
-        "Accuracy équilibrée", "AUC ROC", "Précision moyenne (AP)", "MSE (Brier)", "Log loss",
-    ]
-    valeurs = sortie_metriques[colonnes].map(lambda valeur: f"{valeur:.3f}")
-    libelles = [
-        "Accuracy", "Précision", "Rappel", "F1", "Spécificité",
-        "Accuracy\néquilibrée", "AUC ROC", "Précision\nmoyenne (AP)", "MSE (Brier)", "Log loss",
-    ]
-    figure, ax = plt.subplots(figsize=(15, 4.8), layout="constrained")
+    sortie_metriques, nb_variables = fusionner_directions_identiques(sortie_metriques, nb_variables)
+    colonnes = ["Accuracy", "Précision", "Recall", "F1", "AUC ROC"]
+    scores = sortie_metriques[colonnes]
+    # Comparer les valeurs exactes avant l'arrondi. Les ex æquo restent verts.
+    meilleurs = scores.eq(scores.max())
+    # Arrondir seulement le texte affiché, en conservant les valeurs calculées.
+    valeurs = scores.rename(columns={"Recall": "Rappel"}).map(lambda valeur: f"{valeur:.3f}")
+    # Le nombre de variables gardées suit directement le nom du modèle.
+    valeurs.insert(0, "Variables gardées", nb_variables.reindex(valeurs.index))
+    figure, ax = creer_figure("tableau_metriques_validation_croisee", figsize=(10.5, 5))
     ax.set_axis_off()
     ax.set_title("Pneumonie · performances en validation croisée", pad=12, loc="left")
+    # Une ligne par modèle, une colonne par métrique.
     tableau = ax.table(
         cellText=valeurs.reset_index().to_numpy(),
-        colLabels=["Modèle", *libelles],
-        colWidths=[0.18, *([0.082] * len(colonnes))],
+        colLabels=["Modèle", *valeurs.columns],
+        colWidths=[0.26, 0.13, *([0.122] * len(colonnes))],
         cellLoc="center",
         bbox=[0, 0.11, 1, 0.86],
     )
     tableau.auto_set_font_size(False)
     tableau.set_fontsize(10)
+    # Colorer l'en-tête et alterner les fonds des lignes pour faciliter la lecture.
     for (ligne, colonne), cellule in tableau.get_celld().items():
         cellule.set_edgecolor("white")
         if ligne == 0:
             cellule.set_facecolor("#234762")
             cellule.set_text_props(color="white", weight="bold")
+        elif colonne > 1 and meilleurs.iat[ligne - 1, colonne - 2]:
+            cellule.set_facecolor("#d2efdc")
+            cellule.set_text_props(color="#14532d", weight="bold")
         else:
             cellule.set_facecolor("#eaf0f5" if ligne % 2 else "#f5f7fa")
         if colonne == 0:
             cellule.set_text_props(ha="left")
     seuil_affiche = f"{seuil:.2f}".replace(".", ",")
     figure.supxlabel(
-        f"Prédictions hors plis · classe positive : pneumonie · seuil de classification : {seuil_affiche}",
+        f"Prédictions hors plis · seuil de classification : {seuil_affiche}\n"
+        "Vert : meilleure valeur de la colonne",
         fontsize=10,
     )
 
 
 # ----- Exécution : créer les cinq plis communs et calculer les probabilités -----
+# La stratification conserve des proportions de pneumonie proches entre plis.
 validation = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
 plis = list(validation.split(LOGISTIQUE_entree_X, LOGISTIQUE_entree_y))
 modeles_a_comparer = {
@@ -1086,9 +1253,11 @@ modeles_a_comparer = {
 sortie_probabilites = predire_hors_plis(
     LOGISTIQUE_entree_X, LOGISTIQUE_entree_y, modeles_a_comparer, plis,
 )
+# Ajouter les deux modèles de chaque direction avec les mêmes plis externes.
 sortie_probabilites_stepwise = predire_stepwise_hors_plis(
     LOGISTIQUE_entree_X, LOGISTIQUE_entree_y, plis,
 )
+# Aligner les deux familles de prédictions sur les mêmes lignes de patients.
 sortie_probabilites = sortie_probabilites.join(sortie_probabilites_stepwise)
 sortie_probabilites = sortie_probabilites[
     ["Classique", "Classique forward", "Ridge forward", "Classique backward", "Ridge backward",
@@ -1096,28 +1265,56 @@ sortie_probabilites = sortie_probabilites[
 ]
 # ----- Figures et tableaux : une ROC par direction et les métriques communes -----
 for direction in ("forward", "backward"):
-    _, sortie_axes_roc = plt.subplots(figsize=(7, 6), layout="constrained")
-    for nom in (f"Classique {direction}", f"Ridge {direction}"):
-        RocCurveDisplay.from_predictions(
+    _, sortie_axes_roc = creer_figure(f"roc_comparatif_{direction}", figsize=(8, 7))
+    # Seuls le classique et Ridge ont une version différente dans chaque figure.
+    modeles_roc = (
+        (f"Classique {direction}", "#185c98", "-"),
+        (f"Ridge {direction}", "#b45309", "--"),
+        ("LASSO", "#08796b", "-."),
+        ("ADPLS", "#7c3aed", "-"),
+        ("Forêt aléatoire", "#a32452", "--"),
+    )
+    for nom, couleur, style in modeles_roc:
+        courbe_roc = RocCurveDisplay.from_predictions(
             LOGISTIQUE_entree_y, sortie_probabilites[nom], name=nom, ax=sortie_axes_roc,
         )
-    sortie_axes_roc.plot([0, 1], [0, 1], "--", color="0.55")
+        courbe_roc.line_.set(color=couleur, linestyle=style, linewidth=2)
+    sortie_axes_roc.legend(loc="lower right")
+    # La diagonale sert de référence pour un classement aléatoire.
+    sortie_axes_roc.plot([0, 1], [0, 1], ":", color="0.55")
+    sortie_axes_roc.grid(color="#e3eaf0", linewidth=0.7)
+    sortie_axes_roc.xaxis.set_major_formatter(PercentFormatter(1))
+    sortie_axes_roc.yaxis.set_major_formatter(PercentFormatter(1))
     sortie_axes_roc.set(
-        title=f"Courbes ROC — sélection {direction.capitalize()} AIC",
+        title=f"Comparaison ROC — {direction.capitalize()} AIC",
         xlabel="Taux de faux positifs",
         ylabel="Taux de vrais positifs",
         aspect="equal",
     )
+# Utiliser un seuil commun à tous les modèles pour les mesures de classification.
 seuil_classification = 0.5
 sortie_metriques, sortie_confusions = calculer_metriques(
     LOGISTIQUE_entree_y, sortie_probabilites, seuil=seuil_classification,
 )
-afficher_tableau_metriques(sortie_metriques, seuil=seuil_classification)
+# Le graphique et le terminal utilisent les mêmes résultats numériques.
+# Nombre de colonnes de X utilisées par chaque modèle ajusté sur toutes les données.
+nb_variables_gardees = pd.Series({
+    "Classique": LOGISTIQUE_entree_X.shape[1],
+    **{
+        f"{modele} {direction}": len(LOGISTIQUE_sortie_tables_stepwise[direction].index)
+        for direction in ("forward", "backward") for modele in ("Classique", "Ridge")
+    },
+    "LASSO": len(LOGISTIQUE_sortie_variables_lasso),
+    "ADPLS": LOGISTIQUE_entree_X.shape[1],
+    "Forêt aléatoire": LOGISTIQUE_entree_X.shape[1],
+})
+afficher_tableau_metriques(sortie_metriques, nb_variables_gardees, seuil=seuil_classification)
 print("\nMétriques hors plis — classe positive : pneumonie, seuil de classification : 0,50")
 print(sortie_metriques.T.to_string(float_format=lambda valeur: f"{valeur:.3f}"))
 print("\nMatrices de confusion — VN, FP, FN et VP")
 print(sortie_confusions.to_string())
 
-# Toutes les figures s'ouvrent ensemble. Fermer les fenêtres termine le script.
-print("[Comparaison] Comparaison terminée. Affichage des graphiques.", flush=True)
-plt.show()
+# Enregistrer dans l'ordre de création. Le script termine après le dernier PNG.
+print("[Comparaison] Comparaison terminée. Enregistrement des graphiques.", flush=True)
+enregistrer_figures()
+print(f"[Figures] {len(figures_a_enregistrer)} PNG enregistrés dans {dossier_figures}.", flush=True)
