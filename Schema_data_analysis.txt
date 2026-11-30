@@ -1,0 +1,329 @@
+DATA_ANALYSIS.PY
+Schema de lecture du script
+============================
+
+MODE D'EMPLOI
+-------------
+- Suivre les blocs [1] a [6], dans l'ordre du fichier Python.
+- IN = donnees ou parametres recus.
+- FAIT = operations effectuees et choix statistiques.
+- OUT = valeurs retournees. FIGURE ou TERMINAL = effet visible.
+- X = tableau des covariables. y = PNEUMONIA_YN, code 0/1.
+- OR = odds ratio. IC = intervalle de confiance. AIC = critere d'Akaike.
+- Les noms AFDM_entree_*, LOGISTIQUE_entree_* ou ADPLS_entree_* indiquent
+  des entrees. Le suffixe correspondant _sortie_* indique un resultat.
+- L'execution est directe, sans bloc if __name__. Importer le fichier
+  lance donc aussi l'analyse. Fermer les fenetres termine plt.show().
+
+
+VUE D'ENSEMBLE
+--------------
+
+  df_final.csv, a cote de data_analysis.py
+      |
+      +--> [1] AFDM sur 400 patients
+      |        +--> inertie / coordonnees / contributions
+      |        +--> cercle des correlations et biplot AFDM
+      |
+      +--> [2] X et y sur 399 cas complets, dont 106 pneumonies
+           |
+           +--> [2] Logistique classique sur les 36 colonnes de X
+           |        +--> OR, IC de Wald, p-values, forest plot
+           |
+           +--> [3] Selection Forward AIC et Backward AIC
+           |        +--> deux listes de termes et deux historiques d'AIC
+           |        +--> deux logistiques classiques reduites
+           |
+           +--> [4] Ridge Forward    <- X limite aux termes Forward
+           |        Ridge Backward   <- X limite aux termes Backward
+           |        LASSO            <- X complet
+           |        +--> grille de C / bootstrap / selection LASSO
+           |        +--> OR individuels et deux comparatifs avec LASSO
+           |
+           +--> [5] ADPLS et foret aleatoire <- X complet
+           |        +--> cercle et biplot de l'ADPLS
+           |
+           +--> [6] Memes 5 plis externes pour les 6 modeles evalues
+                    +--> une probabilite hors pli par patient et modele
+                    +--> ROC, tableau des scores, matrices de confusion
+
+- Le script lit le CSV deja assemble. Le script data_preparation.py
+  realise l'assemblage des sources et l'export en amont.
+- Les imports apportent pandas et NumPy pour les donnees, Matplotlib
+  pour les figures, statsmodels pour les Logit et l'AIC, et scikit-learn
+  pour les pipelines, la validation, les modeles et les metriques.
+
+
+[1] AFDM | DECRIRE LES PATIENTS A L'INCLUSION
+-------------------------------------------
+- afdm_inclusion(AFDM_entree_donnees)
+  |-- IN   : tableau lu depuis df_final.csv.
+  |-- FAIT :
+  |   - Verifie que SUBJID est renseigne et unique. Il sert a identifier
+  |     les coordonnees des patients.
+  |   - Selectionne 8 quantitatives : BMI, pH, PaO2/FiO2, PaCO2,
+  |     bicarbonates, lactate, creatinine et azote ureique.
+  |   - Selectionne 25 qualitatives sur ce CSV : AGE_CLASS, sepsis,
+  |     AKIN, ventilation, vasopresseurs, admission medicale, motif
+  |     d'acidemie, antecedents ATCD_* et six composantes SOFA a H0.
+  |   - Utilise ADMIN_MEDICAL seul, complementaire d'ADMIN_SURGICAL.
+  |     BIRTH, ARM_NUM, la cible et les colonnes de suivi restent hors
+  |     du calcul des axes.
+  |   - Recodage : PaO2/FiO2 exactement nul et infinis numeriques
+  |     deviennent manquants. Les valeurs negatives sont conservees.
+  |   - Affiche les manquants et retire les colonnes sans variation.
+  |   - Impute par la mediane pour les quantitatives et par le mode
+  |     pour les qualitatives, ce qui conserve les 400 patients.
+  |   - Quantitatives : (valeur - moyenne) / ecart-type, ddof = 0.
+  |   - Qualitatives : une indicatrice par modalite, transformee en
+  |     (indicatrice - frequence) / racine(frequence).
+  |   - Assemble les blocs, applique une decomposition SVD puis calcule
+  |     les valeurs propres, le pourcentage d'inertie, les coordonnees et
+  |     les contributions. Additionne les modalites d'une meme variable.
+  |   - Calcule les correlations des quantitatives avec Dim 1 et Dim 2
+  |     et transmet les resultats a afficher_plans().
+  +-- OUT  : AFDM_sortie_inertie, AFDM_sortie_coordonnees,
+             AFDM_sortie_contributions.
+
+- afficher_plans(inertie, scores_standardises, correlations, qualitatives)
+  |-- IN   : resultats AFDM des deux premiers axes.
+  |-- FAIT : dessine le cercle unite et les fleches des quantitatives.
+  |          Sur le biplot, ajoute les patients et les six modalites les
+  |          plus contributives sur le plan. Le facteur multiplie toutes
+  |          les fleches du biplot pour la lisibilite. Les axes portent
+  |          leur pourcentage d'inertie.
+  +-- OUT  : aucun retour. FIGURES : cercle AFDM et biplot AFDM.
+
+- EXECUTION : lit le CSV, appelle l'AFDM, imprime les cinq premiers axes
+  et les cinq contributions principales de chacun des deux premiers axes.
+
+
+[2] MATRICE COMMUNE ET LOGISTIQUE CLASSIQUE
+-----------------------------------------
+- preparer_donnees_logistiques(LOGISTIQUE_entree_donnees)
+  |-- IN   : tableau du CSV, avec la cible PNEUMONIA_YN.
+  |-- FAIT :
+  |   - Garde les indicateurs ARM_NUM, ventilation, sepsis, AKIN,
+  |     vasopresseurs, admission medicale et tous les ATCD_*.
+  |   - Garde BIRTH, BMI, les sept mesures biologiques et les scores
+  |     SOFA a H0 comme numeriques. L'effet SOFA s'exprime par point.
+  |   - Retient BIRTH pour garder la variation entre annees de naissance.
+  |     AGE_CLASS, SEX, SUBJID, le suivi et les dates ne sont pas dans X.
+  |   - Traite Acidaemia_reason_admin comme categorie. Codes 2, 3 et 4
+  |     deviennent trois indicatrices, avec le code 1 comme reference
+  |     sur ce CSV. Verifie le codage 0/1 des variables binaires.
+  |   - Convertit les infinis et PaO2/FiO2 egal a zero en valeurs
+  |     manquantes. Conserve les valeurs negatives. Supprime les lignes
+  |     incompletes sur la cible et les covariables, sans imputation.
+  |   - Remplace BMI par BMI_par_5 pour lire un OR par 5 points d'IMC.
+  +-- OUT  : X = 399 x 36, venant de 34 covariables avant recodage.
+             y = 399 statuts binaires, dont 106 valent 1.
+
+- regression_logistique_classique(X, y, effectif_total)
+  |-- IN   : matrice complete ou reduite, cible, effectif avant exclusion.
+  |-- FAIT : centre et reduit X avec StandardScaler, ajoute la constante,
+  |          verifie le rang puis ajuste statsmodels.Logit sans penalite.
+  |          Gere aussi le cas avec constante seule. Controle la
+  |          convergence. Divise les coefficients et leurs bornes par les
+  |          ecarts-types d'origine puis applique exp() pour les OR.
+  +-- OUT  : modele ajuste, tableau OR / IC de Wald 95 % / p-value,
+             dictionnaire analyses / pneumonies / exclus.
+
+- afficher_forest_plot(table_or, titre=...)
+  |-- IN   : OR classiques, bornes de Wald et p-values par terme.
+  |-- FAIT : trace les OR et les IC en echelle logarithmique. Affiche les
+  |          p-values sur la droite et une ligne de reference a OR = 1.
+  +-- OUT  : aucun retour. FIGURE : forest plot classique.
+
+- EXECUTION : ajuste le modele complet, imprime les effectifs et le
+  tableau des OR, puis dessine le forest plot du modele complet.
+
+
+[3] SELECTION FORWARD ET BACKWARD PAR AIC
+----------------------------------------
+- selection_stepwise_aic(modele_complet, direction, afficher=True)
+  |-- IN   : Logit complet ajuste sur X standardise et y.
+  |-- FAIT : garde le meme y pour tous les candidats. Une covariable
+  |          correspond a un bloc, avec les indicatrices d'acidemie
+  |          regroupees.
+  |   - Fonction interne colonnes(blocs) :
+  |       IN = blocs retenus. OUT = liste de leurs colonnes, dans l'ordre
+  |       d'origine, avec toutes les indicatrices des blocs categoriels.
+  |   - Fonction interne ajuster(blocs) :
+  |       IN = blocs candidats. OUT = AIC d'un Logit avec constante.
+  |       Renvoie l'infini en cas de non-convergence, de separation
+  |       parfaite signalee comme erreur ou de probleme matriciel.
+  |   - Forward : part de la constante et essaye un ajout a la fois.
+  |   - Backward : part du modele complet et essaye un retrait a la fois.
+  |   - Retient le candidat au plus petit AIC. Un tri alphabetique
+  |     departage les egalites. S'arrete si la baisse est au plus 1e-8.
+  +-- OUT  : colonnes retenues et historique (libelle de l'etape, AIC),
+             avec le modele de depart puis les modifications acceptees.
+
+- afficher_evolution_aic(historiques_aic)
+  |-- IN   : deux historiques Forward et Backward.
+  |-- FAIT : indique le nom du terme ajoute ou retire a chaque etape,
+  |          avec son AIC. Les deux panneaux partagent l'echelle d'AIC.
+  +-- OUT  : aucun retour. FIGURE : parcours AIC des deux methodes.
+
+- EXECUTION : lance les deux selections. Reajuste une logistique
+  classique sur chaque liste. Conserve les modeles, tableaux d'OR et
+  historiques par direction. Imprime les OR, IC, p-values et AIC finaux.
+- Les IC de Wald et p-values de ces deux modeles sont calcules apres
+  selection. Ils ne sont pas corriges pour la procedure AIC.
+
+
+[4] RIDGE, LASSO ET GRAPHIQUES D'ODDS RATIOS
+------------------------------------------
+- _creer_estimateur_logistique(penalite, **parametres)
+  |-- IN   : choix L1, L2 ou sans penalite et parametres du solveur.
+  |-- FAIT : utilise penalty avant scikit-learn 1.8. A partir de 1.8,
+  |          emploie l1_ratio pour L1/L2 et C infini sans penalite.
+  +-- OUT  : estimateur LogisticRegression non ajuste.
+
+- regression_logistique_ridge(X, y, afficher=True)
+  |-- IN   : colonnes Forward ou Backward et cible.
+  |-- FAIT : pipeline StandardScaler puis L2 avec solveur lbfgs.
+  |          Teste 11 valeurs de C entre 0,001 et 100 sur une grille
+  |          logarithmique. C plus petit implique plus de penalisation.
+  |          C retenu = log loss moyenne minimale sur 5 plis internes
+  |          stratifies avec graine 43. Le scaler est ajuste dans
+  |          l'entrainement de chaque pli. Reajuste sur l'entree complete.
+  +-- OUT  : GridSearchCV ajuste, avec meilleur pipeline et scores.
+
+- regression_logistique_lasso(X, y)
+  |-- IN   : toutes les 36 colonnes de X et la cible.
+  |-- FAIT : meme grille, memes plis et meme critere que Ridge.
+  |          Utilise une penalite L1 et le solveur saga. Certains
+  |          coefficients sont ramenes exactement a zero.
+  +-- OUT  : GridSearchCV ajuste, meilleur pipeline et scores.
+
+- afficher_validation_penalisation(modeles_penalises)
+  |-- IN   : resultats GridSearchCV des deux Ridge et du LASSO.
+  |-- FAIT : reprend la log loss moyenne sur les 5 plis internes
+  |          et son ecart-type. Place lambda = 1/C sur une echelle
+  |          logarithmique et marque la valeur retenue.
+  +-- OUT  : aucun retour. FIGURE : trois courbes de penalisation.
+
+- _coefficients_dans_unites_origine(pipeline)
+  |-- IN   : pipeline ajuste avec scaler et logistique.
+  |-- FAIT : divise les coefficients ajustes par les ecarts-types
+  |          appris par le scaler. Le code applique ensuite exp().
+  +-- OUT  : coefficients dans les unites de X avant standardisation.
+
+- calculer_intervalles_bootstrap_penalises(X, y, modeles_penalises)
+  |-- IN   : X et y des cas complets et les trois recherches ajustees.
+  |-- FAIT : pour chaque modele, reprend uniquement ses colonnes.
+  |          Reechantillonne les patients 500 fois avec remise, avec la
+  |          meme graine 42. A chaque tirage, reajuste la standardisation
+  |          et la logistique en gardant le C final et les entrees fixes.
+  |          Calcule les quantiles 2,5 % et 97,5 % et applique exp().
+  +-- OUT  : dictionnaire des bornes par modele et par terme.
+             Les bornes decrivent la variabilite du modele penalise
+             conditionnellement a C et aux colonnes fournies.
+
+- afficher_selection_lasso(coefficients_lasso)
+  |-- IN   : serie des coefficients LASSO standardises, nommes par terme.
+  |-- FAIT : compte et liste les coefficients nuls et non nuls.
+  +-- OUT  : aucun retour. FIGURE : deux listes de termes.
+
+- afficher_or_selection(titre, tables)
+  |-- IN   : titre et un ou plusieurs tableaux OR et bornes, avec
+  |          p-values pour le modele classique lorsqu'il est presente.
+  |-- FAIT : aligne les termes de l'union sur les memes lignes. Un point
+  |          et son intervalle apparaissent quand le terme est retenu
+  |          dans le panneau. Utilise une echelle d'OR logarithmique
+  |          et une reference a OR = 1.
+  +-- OUT  : aucun retour. FIGURE : panneau individuel ou comparatif.
+             Les modeles penalises affichent le bootstrap, sans p-values.
+
+- EXECUTION :
+  |-- Ajuste Ridge Forward, Ridge Backward et LASSO.
+  |-- Imprime C, calcule le bootstrap et les OR dans les unites de X.
+  |-- Affiche le LASSO complet et sa liste de termes nuls/non nuls.
+  |-- Pour Forward puis Backward, trace un forest plot classique
+  |   reduit, un forest plot Ridge reduit et un comparatif a trois
+  |   panneaux avec les termes non nuls du LASSO.
+  +-- LASSO peut mettre un coefficient a zero. Cela donne OR = 1
+      pour ce modele et ce C.
+
+
+[5] ADPLS ET FORET ALEATOIRE
+---------------------------
+- analyse_discriminante_pls(ADPLS_entree_X, ADPLS_entree_y)
+  |-- IN   : X complet et y binaire.
+  |-- FAIT : construit des composantes PLS supervisees avec
+  |          PLSRegression(scale=True), puis ajuste une logistique sans
+  |          penalite sur les scores. Cette logistique produit les
+  |          probabilites. Teste 1 a 10 composantes au maximum, minimise
+  |          la log loss sur 5 plis internes stratifies (graine 43).
+  |   - ScoresPLS.fit_transform(X, y) :
+  |       IN = predicteurs et cible du pli d'entrainement.
+  |       OUT = scores de X uniquement, transmis a la logistique.
+  +-- OUT  : GridSearchCV ajuste avec le meilleur nombre de composantes
+             et le pipeline reajuste sur tous les cas complets.
+
+- afficher_plans_adpls(X, y, modele_adpls)
+  |-- IN   : donnees et modele final ADPLS.
+  |-- FAIT : prend les deux premiers axes PLS. Si le modele en retient
+  |          un seul, reajuste deux axes uniquement pour la figure.
+  |          Calcule les correlations de chaque colonne de X aux axes.
+  |          Dessine un cercle et un biplot, colore les patients selon
+  |          y. Etiquette les 10 termes les mieux representes. Les
+  |          scores du biplot sont reduits et ses fleches agrandies.
+  +-- OUT  : tableau de correlations a deux colonnes.
+             FIGURE : cercle et biplot ADPLS, a vocation descriptive.
+
+- foret_aleatoire(FORET_entree_X, FORET_entree_y)
+  |-- IN   : X complet dans ses unites d'origine et y.
+  |-- FAIT : ajuste RandomForestClassifier avec graine 42 et les
+  |          autres parametres par defaut. Aucune standardisation.
+  +-- OUT  : foret ajustee.
+
+
+[6] VALIDATION CROISEE ET COMPARAISON
+------------------------------------
+- EXECUTION : genere une fois les 5 plis externes stratifies, melanges
+  avec la graine 42. Tout patient est evalue sur son pli laisse de cote.
+
+- predire_hors_plis(X, y, modeles_ajustes, plis)
+  |-- IN   : X, y, modeles LASSO, ADPLS et foret, et les plis communs.
+  |-- FAIT : ajoute une logistique classique sans penalite, dans un
+  |          pipeline avec StandardScaler. cross_val_predict reajuste
+  |          chaque estimateur sur les plis d'entrainement, puis predit
+  |          P(y = 1) sur le pli test. La recherche de C pour LASSO et
+  |          du nombre de composantes ADPLS est refaite a l'interieur.
+  +-- OUT  : tableau indexe comme X, une probabilite par patient et
+             par modele pour Classique, LASSO, ADPLS et Foret.
+
+- predire_ridge_stepwise_hors_plis(X, y, plis)
+  |-- IN   : meme X, meme y et memes plis externes.
+  |-- FAIT : dans chaque pli, standardise les donnees d'entrainement
+  |          pour ajuster le Logit complet. Relance Forward et Backward
+  |          AIC sur cet entrainement. Ajuste chaque Ridge sur sa liste
+  |          de colonnes avec choix de C en validation interne.
+  |          Predit ensuite sur le pli test. Si aucun terme n'est
+  |          retenu, utilise la proportion de cas de l'entrainement.
+  +-- OUT  : deux colonnes de probabilites, Ridge forward et backward.
+             Les selections faites sur les 399 patients pour les OR
+             ne servent pas a selectionner les termes du pli test.
+
+- calculer_metriques(y, probabilites, seuil=0.5)
+  |-- IN   : statuts observes, probabilites hors plis et seuil de classe.
+  |-- FAIT :
+  |   - Sur les probabilites : MSE (score de Brier), log loss, AUC ROC
+  |     et precision moyenne (AP).
+  |   - Au seuil de 0,50 : classe positive si probabilite >= 0,50.
+  |     Calcule accuracy, accuracy equilibree, rappel, specificite,
+  |     precision, F1 et matrice de confusion.
+  |   - VN = vrais negatifs, FP = faux positifs, FN = faux negatifs,
+  |     VP = vrais positifs.
+  +-- OUT  : tableau des metriques et tableau VN/FP/FN/VP, par modele.
+
+- EXECUTION :
+  |-- Combine les deux tableaux de probabilites hors plis.
+  |-- Trace les 6 courbes ROC ensemble avec leurs AUC.
+  |-- Affiche les deux tableaux dans le terminal.
+  |-- Les logistiques classiques apres Forward/Backward illustrent les
+  |   OR et ne figurent pas dans cette comparaison ROC actuelle.
+  +-- plt.show() ouvre les 15 figures preparees au fil du script.
