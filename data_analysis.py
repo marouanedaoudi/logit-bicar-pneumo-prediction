@@ -28,6 +28,7 @@ from sklearn import __version__ as sklearn_version
 from sklearn.base import clone
 from sklearn.cross_decomposition import PLSRegression
 from sklearn.ensemble import RandomForestClassifier
+import shap
 from sklearn.inspection import permutation_importance
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
@@ -1318,6 +1319,58 @@ def afficher_tableau_metriques(sortie_metriques, sortie_intervalles, nb_variable
     )
 
 
+def afficher_tableau_confusions(sortie_confusions, *, seuil):
+    """Tableau des VP, FN, VN et FP en pourcentage de tous les patients, effectif entre parenthèses."""
+    # Mêmes modèles que le tableau des métriques : versions forward seulement.
+    modeles = [nom for nom in sortie_confusions.index if not nom.endswith(" backward")]
+    colonnes = {
+        "VP": "VP\npneumonie détectée",
+        "FN": "FN\npneumonie manquée",
+        "VN": "VN\nnon-cas bien classé",
+        "FP": "FP\nfausse alerte",
+    }
+    effectifs = sortie_confusions.loc[modeles, list(colonnes)]
+    total = effectifs.sum(axis=1)
+    valeurs = pd.DataFrame({
+        colonne: [
+            f"{100 * effectifs.at[nom, colonne] / total[nom]:.1f} %\n({effectifs.at[nom, colonne]})"
+            for nom in modeles
+        ]
+        for colonne in colonnes
+    }, index=modeles)
+
+    figure, ax = creer_figure("tableau_confusions_validation_croisee", figsize=(10, 0.75 * len(modeles) + 2))
+    ax.set_axis_off()
+    ax.set_title("Pneumonie · répartition des prédictions hors plis", pad=12, loc="left")
+    tableau = ax.table(
+        cellText=valeurs.reset_index().to_numpy(),
+        colLabels=["Modèle", *colonnes.values()],
+        colWidths=[0.24, *([0.19] * len(colonnes))],
+        cellLoc="center",
+        bbox=[0, 0.13, 1, 0.84],
+    )
+    tableau.auto_set_font_size(False)
+    tableau.set_fontsize(10)
+    # En-têtes verts pour les bonnes prédictions, rouges pour les erreurs.
+    entetes = {1: "#1d6b45", 2: "#9b2c2c", 3: "#1d6b45", 4: "#9b2c2c"}
+    for (ligne, colonne), cellule in tableau.get_celld().items():
+        cellule.set_edgecolor("white")
+        if ligne == 0:
+            cellule.set_facecolor(entetes.get(colonne, "#234762"))
+            cellule.set_text_props(color="white", weight="bold")
+        else:
+            cellule.set_facecolor("#eaf0f5" if ligne % 2 else "#f5f7fa")
+        if colonne == 0:
+            cellule.set_text_props(ha="left")
+    seuil_affiche = f"{seuil:.2f}".replace(".", ",")
+    figure.supxlabel(
+        f"Pourcentage de tous les patients analysés (effectif entre parenthèses) · "
+        f"seuil de classification : {seuil_affiche}\n"
+        "Vert : bonne prédiction · rouge : erreur · chaque ligne fait 100 %",
+        fontsize=9,
+    )
+
+
 def afficher_graphe_metriques(sortie_metriques, sortie_intervalles, entree_y, *, seuil):
     """Version graphique du tableau : un point et son IC à 95 % par modèle et par métrique."""
     # Mêmes modèles et même ordre que le tableau, couleurs reprises des courbes ROC.
@@ -1458,10 +1511,163 @@ afficher_tableau_metriques(
 afficher_graphe_metriques(
     sortie_metriques, sortie_intervalles_metriques, LOGISTIQUE_entree_y, seuil=seuil_classification,
 )
+afficher_tableau_confusions(sortie_confusions, seuil=seuil_classification)
 print("\nMétriques hors plis — classe positive : pneumonie, seuil de classification : 0,50")
 print(sortie_metriques.T.to_string(float_format=lambda valeur: f"{valeur:.3f}"))
 print("\nMatrices de confusion — VN, FP, FN et VP")
 print(sortie_confusions.to_string())
+
+# %% 7. Importance et direction des variables
+# ###########################################################################
+# 7. INTERPRÉTATION | Comparer ce que chaque modèle a appris avec SHAP
+# ###########################################################################
+
+def calculer_shap_modeles(entree_X):
+    """Valeurs SHAP par patient et par variable pour chaque modèle ajusté sur toutes les données."""
+
+    def lineaire(coefficients, moyennes, ecarts_types):
+        # En log-odds, un modèle linéaire a un SHAP exact : coefficient × écart à la moyenne.
+        colonnes = coefficients.index
+        valeurs = (entree_X[colonnes] - moyennes[colonnes]) / ecarts_types[colonnes] * coefficients
+        # Une variable absente du modèle a une contribution nulle.
+        return valeurs.reindex(columns=entree_X.columns, fill_value=0.0)
+
+    def pipeline_penalise(recherche):
+        etapes = recherche.best_estimator_.named_steps
+        colonnes = recherche.feature_names_in_
+        echelle = etapes["standardscaler"]
+        return lineaire(
+            pd.Series(etapes["logisticregression"].coef_[0], index=colonnes),
+            pd.Series(echelle.mean_, index=colonnes),
+            pd.Series(echelle.scale_, index=colonnes),
+        )
+
+    # Les Logit classiques ont été ajustés sur X standardisé avec l'écart-type sans correction.
+    moyennes, ecarts_types = entree_X.mean(), entree_X.std(ddof=0)
+    sortie_shap = {
+        "Classique": lineaire(LOGISTIQUE_sortie_modele.params.drop("const"), moyennes, ecarts_types),
+        "Classique forward": lineaire(
+            LOGISTIQUE_sortie_modeles_stepwise["forward"].params.drop("const"), moyennes, ecarts_types,
+        ),
+        "Ridge forward": pipeline_penalise(LOGISTIQUE_sortie_modele_ridge_forward),
+        "LASSO": pipeline_penalise(LOGISTIQUE_sortie_modele_lasso),
+    }
+    # L'ADPLS reste linéaire en X : scores PLS = X standardisé × rotations, puis logistique.
+    etapes = ADPLS_sortie_modele.best_estimator_.named_steps
+    pls = etapes["scorespls"]
+    sortie_shap["ADPLS"] = lineaire(
+        pd.Series(pls.x_rotations_ @ etapes["logisticregression"].coef_[0], index=entree_X.columns),
+        pd.Series(pls._x_mean, index=entree_X.columns),
+        pd.Series(pls._x_std, index=entree_X.columns),
+    )
+    # La forêt n'est pas linéaire : TreeSHAP calcule les contributions exactes, en probabilité.
+    print("[SHAP] Calcul des contributions de la forêt aléatoire.", flush=True)
+    valeurs_foret = shap.TreeExplainer(FORET_sortie_modele).shap_values(entree_X)
+    valeurs_foret = valeurs_foret[1] if isinstance(valeurs_foret, list) else valeurs_foret
+    if valeurs_foret.ndim == 3:
+        # Garder la contribution à la probabilité de la classe 1 (pneumonie).
+        valeurs_foret = valeurs_foret[:, :, 1]
+    sortie_shap["Forêt aléatoire"] = pd.DataFrame(
+        valeurs_foret, index=entree_X.index, columns=entree_X.columns,
+    )
+    return sortie_shap
+
+
+def resumer_shap(entree_X, sortie_shap):
+    """Part de l'importance de chaque variable (%), signée par sa direction d'effet."""
+    resume = {}
+    for nom, valeurs in sortie_shap.items():
+        importance = valeurs.abs().mean()
+        part = 100 * importance / importance.sum()
+        # Direction : une valeur élevée de la variable pousse-t-elle vers la pneumonie ?
+        direction = pd.Series({
+            colonne: np.sign(np.corrcoef(entree_X[colonne], valeurs[colonne])[0, 1])
+            if valeurs[colonne].std() > 0 and entree_X[colonne].std() > 0 else 0.0
+            for colonne in entree_X.columns
+        })
+        resume[nom] = part * direction
+    return pd.DataFrame(resume)
+
+
+def afficher_carte_shap(resume_signe, *, nb_termes=20):
+    """Carte variables × modèles : couleur = direction, intensité = part de l'importance."""
+    # Classer les variables par importance moyenne sur l'ensemble des modèles.
+    ordre = resume_signe.abs().mean(axis=1).sort_values(ascending=False).index[:nb_termes]
+    carte = resume_signe.loc[ordre]
+    limite = np.abs(carte.to_numpy()).max()
+    figure, ax = creer_figure("shap_carte_importance_direction", figsize=(10.5, 0.36 * len(carte) + 2.6))
+    image = ax.imshow(carte.to_numpy(), cmap="RdBu_r", vmin=-limite, vmax=limite, aspect="auto")
+    ax.set_xticks(
+        np.arange(carte.shape[1]),
+        [nom.replace(" ", "\n", 1) for nom in carte.columns],
+    )
+    ax.xaxis.tick_top()
+    ax.set_yticks(np.arange(len(carte)), carte.index)
+    ax.tick_params(length=0)
+    for side in ax.spines.values():
+        side.set_visible(False)
+    # Fines lignes blanches entre les cases pour les séparer.
+    ax.set_xticks(np.arange(carte.shape[1] + 1) - 0.5, minor=True)
+    ax.set_yticks(np.arange(len(carte) + 1) - 0.5, minor=True)
+    ax.grid(which="minor", color="white", linewidth=2)
+    ax.tick_params(which="minor", length=0)
+    for (ligne, colonne), valeur in np.ndenumerate(carte.to_numpy()):
+        texte = "–" if valeur == 0 else f"{valeur:+.0f}"
+        couleur = "white" if abs(valeur) > 0.55 * limite else "#1f3342"
+        ax.text(colonne, ligne, texte, ha="center", va="center", fontsize=8.5, color=couleur)
+    barre = figure.colorbar(image, ax=ax, shrink=0.6, pad=0.02)
+    barre.set_label("Part de l'importance du modèle (%)\nrouge : vers la pneumonie · bleu : à l'opposé")
+    ax.set_title("Variables les plus utilisées par chaque modèle et sens de leur effet")
+    figure.supxlabel(
+        f"{len(carte)} variables les plus importantes en moyenne · valeurs SHAP sur tous les patients\n"
+        "Chiffre : part de l'importance totale du modèle, signe = effet d'une valeur élevée · "
+        "« – » : variable absente du modèle",
+        fontsize=9,
+    )
+
+
+def afficher_beeswarm_foret(entree_X, valeurs_shap, *, nb_termes=15):
+    """Un point par patient : effet de chaque variable sur la probabilité prédite par la forêt."""
+    figure, ax = creer_figure("shap_beeswarm_foret", figsize=(10, 0.4 * nb_termes + 2.4))
+    explication = shap.Explanation(
+        values=valeurs_shap.to_numpy(), data=entree_X.to_numpy(),
+        feature_names=list(entree_X.columns),
+    )
+    shap.plots.beeswarm(explication, max_display=nb_termes, show=False, ax=ax, plot_size=None)
+    ax.set_title("Forêt aléatoire — effet de chaque variable, patient par patient")
+    ax.set_xlabel("Contribution SHAP à la probabilité de pneumonie", fontsize=10)
+    # Traduire les libellés anglais de shap et ramener la police au style des autres figures.
+    ax.tick_params(labelsize=9)
+    ax.set_yticks(
+        ax.get_yticks(),
+        [
+            etiquette.get_text().replace("Sum of ", "Somme des ").replace(" other features", " autres variables")
+            for etiquette in ax.get_yticklabels()
+        ],
+    )
+    for barre in figure.axes:
+        if barre is not ax:
+            barre.set_ylabel("Valeur de la variable", fontsize=10)
+            barre.set_yticklabels(["Basse", "Haute"], fontsize=9)
+    figure.supxlabel(
+        "Couleur : valeur de la variable (bleu = basse, rouge = haute) · "
+        "à droite de 0 : pousse vers la pneumonie\n"
+        "Contributions calculées sur les patients d'apprentissage : elles décrivent le modèle, "
+        "pas des facteurs de risque démontrés",
+        fontsize=9,
+    )
+
+
+# ----- Exécution : SHAP de chaque modèle, carte comparative et détail de la forêt -----
+SHAP_sortie_valeurs = calculer_shap_modeles(LOGISTIQUE_entree_X)
+SHAP_sortie_resume = resumer_shap(LOGISTIQUE_entree_X, SHAP_sortie_valeurs)
+afficher_carte_shap(SHAP_sortie_resume)
+afficher_beeswarm_foret(LOGISTIQUE_entree_X, SHAP_sortie_valeurs["Forêt aléatoire"])
+print("\nPart signée de l'importance SHAP (%) — 10 variables les plus importantes en moyenne")
+print(
+    SHAP_sortie_resume.loc[SHAP_sortie_resume.abs().mean(axis=1).nlargest(10).index]
+    .to_string(float_format=lambda valeur: f"{valeur:+.1f}")
+)
 
 # Enregistrer dans l'ordre de création. Le script termine après le dernier PNG.
 print("[Comparaison] Comparaison terminée. Enregistrement des graphiques.", flush=True)
