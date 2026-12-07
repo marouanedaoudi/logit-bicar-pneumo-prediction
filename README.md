@@ -59,9 +59,8 @@ the outcome.
 A full data-quality audit (missing values, physiologically impossible or inconsistent values) is
 documented in [`audit_donnees.md`](audit_donnees.md).
 
-> [!NOTE]
-> The raw trial files (`dataset/`) are not distributed in this repository.
-> The merged table [`df_final.csv`](df_final.csv) is provided so that the analysis can be reproduced.
+> [!IMPORTANT]
+> **The BICAR-ICU trial data are confidential and are not shared in this repository**, at the request of our supervisors.
 
 ### Exploratory analysis — FAMD
 
@@ -181,8 +180,8 @@ terms whose odds ratios are close to 1.
 ```
 logit-bicar-pneumo-prediction/
 ├── poster.pdf                        # Project poster
-├── data_preparation.py               # Merges the raw trial files (dataset/) into df_final.csv
-├── df_final.csv                      # Merged analysis table (400 patients)
+├── data_preparation.py               # Merges the trial source files into a single analysis table
+├── df_final.csv                      # Merged analysis table produced by data_preparation.py
 ├── data_analysis.py                  # Full pipeline: FAMD, logistic, AIC, Ridge, LASSO, PLS-DA, RF, CV
 ├── Schema_data_analysis.txt          # Block-by-block reading guide for data_analysis.py (FR)
 ├── audit_donnees.md                  # Data-quality audit (FR)
@@ -194,25 +193,29 @@ logit-bicar-pneumo-prediction/
 
 ## Getting started
 
-**Requirements:** Python 3.10+.
+> [!NOTE]
+> The trial data are not shared (see [Data](#data)), so the pipeline can only be run with authorised access to the BICAR-ICU source files.
+
+**Requirements:** Python 3.10+ and the following libraries:
 
 ```bash
-git clone https://github.com/marouanedaoudi/logit-bicar-pneumo-prediction.git
-cd logit-bicar-pneumo-prediction
 pip install pandas numpy matplotlib statsmodels scikit-learn packaging
 ```
 
-**Run the analysis** — prints the results to the terminal and saves numbered figures to `figures/`:
+**Pipeline**
 
-```bash
-python data_analysis.py
-```
-
-**Rebuild the merged table** *(optional, requires the raw trial files in `dataset/`)*:
-
-```bash
-python data_preparation.py
-```
+1. Place the BICAR-ICU source files (`INCLUSION.csv`, `RANDOMIZATION.csv`, `ADMISSION.csv`,
+   `BASELINE_CLIN.csv`, `VITAL_STATUS.csv`, `BIOLOGY.csv`, `SOFA.csv`, `KIDNEY_FAILURE.csv`,
+   `NOSOCOMIAL.csv`) in a local `dataset/` folder at the root of the project.
+   This folder is ignored by Git and must never be committed.
+2. Merge them into a single analysis table:
+   ```bash
+   python data_preparation.py
+   ```
+3. Run the analysis. It prints the results to the terminal and saves numbered figures to `figures/`:
+   ```bash
+   python data_analysis.py
+   ```
 
 ## Acknowledgements
 
